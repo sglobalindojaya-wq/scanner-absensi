@@ -1876,7 +1876,7 @@ function startBackgroundPhotoUpload(imageData, requestId, token) {
         }
 
         await scanner.start(
-          { facingMode: 'user' },
+          { facingMode: 'environment' },
           {
             fps: 15,
             qrbox: { width: 250, height: 250 }
