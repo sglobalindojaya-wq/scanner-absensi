@@ -402,11 +402,18 @@
       <div class="chat-header">
         <strong>PROSES FOTO ABSENSI</strong>
         <small>Pengiriman foto berjalan di latar belakang</small>
-        <button type="button" id="clearPhotoButton" class="queue-retry"
-                style="margin-top:10px;width:auto;"
-                onclick="clearPhotoHistoryManually()">
-          BERSIHKAN FOTO
-        </button>
+        <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px;">
+          <button type="button" id="retryAllPhotosButton" class="queue-retry"
+                  style="margin:0;width:auto;"
+                  onclick="retryAllFailedPhotoUploads()">
+            UNGGAH FOTO LAGI
+          </button>
+          <button type="button" id="clearPhotoButton" class="queue-retry"
+                  style="margin:0;width:auto;background:#64748b;"
+                  onclick="clearPhotoHistoryManually()">
+            BERSIHKAN CACHE
+          </button>
+        </div>
       </div>
       <div id="photoQueue">
         <div class="queue-empty" id="queueEmpty">
@@ -426,7 +433,7 @@
     // =====================================
 
     const SCRIPT_URL =
-      'https://script.google.com/macros/s/AKfycbxQTlBFmxSW8SR71jOme7UBDSOUzUX2PGArKdGMfhmYXnG_7dd5pda014dc_-8Ur-C4/exec';
+      'https://script.google.com/macros/s/AKfycbyn71LEaPIcK4Jp41Jdzn-Osq4t53zsdc3pSIoSMsQYuEgP_fMBbvF1JBKznKqrd98g/exec';
     
     const GOOGLE_CLIENT_ID =
       '373449956803-0d4oljbn26l1esnfkm427k0dj8t4hcq3.apps.googleusercontent.com';
@@ -570,8 +577,8 @@ async function resetCompletedPhotoHistory() {
   updateQueueSummary();
 }
 
-// Tombol manual untuk membersihkan foto yang sudah selesai/gagal.
-// Foto yang sedang diambil atau sedang diunggah tidak dihapus.
+// Bersihkan hanya cache foto yang sudah sukses tersimpan.
+// Antrean absensi, foto gagal, dan foto yang belum terunggah tidak boleh dihapus.
 async function clearPhotoHistoryManually() {
   const button = document.getElementById('clearPhotoButton');
   if (button) button.disabled = true;
@@ -585,14 +592,15 @@ async function clearPhotoHistoryManually() {
       const isActive =
         task.status === 'CAPTURING' ||
         activePhotoUploads.has(task.requestId);
+      const isSafeToClean = task.status === 'DONE' && !task.imageData;
 
-      if (isActive) {
+      if (isActive || !isSafeToClean) {
         keptActive++;
         continue;
       }
 
-      // Hapus hanya salinan lokal/riwayat pada tablet.
-      // File yang sudah tersimpan di Google Drive tidak disentuh.
+      // Hanya hapus metadata lokal foto yang sudah dipastikan tersimpan di Drive.
+      // Foto gagal/belum upload dan seluruh antrean absensi tetap dipertahankan.
       await deletePhotoTask(task.requestId);
       const card = document.getElementById('photo-' + task.requestId);
       if (card) card.remove();
@@ -605,7 +613,7 @@ async function clearPhotoHistoryManually() {
     showAttendanceNotification(
       'FOTO DIBERSIHKAN',
       cleaned + ' riwayat foto dihapus dari tablet.' +
-        (keptActive ? ' ' + keptActive + ' foto yang masih diproses dipertahankan.' : '') +
+        (keptActive ? ' ' + keptActive + ' foto yang belum selesai atau masih perlu diunggah tetap dipertahankan.' : '') +
         ' File di Google Drive tidak dihapus.',
       'success'
     );
@@ -617,6 +625,63 @@ async function clearPhotoHistoryManually() {
     );
   } finally {
     if (button) button.disabled = false;
+  }
+}
+
+// Tombol global untuk mengunggah ulang semua foto yang masih tersimpan di tablet.
+// Catatan absensi tidak dibuat ulang; upload memakai requestId yang sama.
+async function retryAllFailedPhotoUploads() {
+  const button = document.getElementById('retryAllPhotosButton');
+  if (button) { button.disabled = true; button.textContent = 'MEMERIKSA FOTO...'; }
+
+  try {
+    if (!navigator.onLine) {
+      throw new Error('Tablet belum terhubung ke internet. Sambungkan Wi-Fi lalu coba lagi.');
+    }
+
+    const tasks = await getPhotoTasks();
+    const retryable = tasks.filter(task =>
+      task.serverReady &&
+      task.imageData &&
+      task.status !== 'DONE' &&
+      !activePhotoUploads.has(task.requestId)
+    );
+
+    if (!retryable.length) {
+      showAttendanceNotification(
+        'TIDAK ADA FOTO UNTUK DIUNGGAH',
+        'Tidak ditemukan foto gagal/tertahan yang masih tersimpan di tablet.',
+        'success'
+      );
+      return;
+    }
+
+    retryable.forEach(task => {
+      task.status = 'PHOTO_SAVED';
+      task.lastError = '';
+      savePhotoTask(task).then(() => {
+        const card = document.getElementById('photo-' + task.requestId);
+        if (!card) addPhotoQueueItem(task);
+        updatePhotoState(task.requestId, 'Mencoba mengunggah foto kembali...', '');
+        startBackgroundPhotoUpload(task.imageData, task.requestId, task.token);
+      }).catch(error => {
+        console.error('Gagal menyiapkan upload ulang foto:', task.requestId, error);
+      });
+    });
+
+    showAttendanceNotification(
+      'UPLOAD FOTO DIMULAI',
+      retryable.length + ' foto dicoba unggah ulang. Proses berjalan di latar belakang.',
+      'success'
+    );
+  } catch (error) {
+    showAttendanceNotification(
+      'UPLOAD ULANG BELUM BISA',
+      error.message || String(error),
+      'error'
+    );
+  } finally {
+    if (button) { button.disabled = false; button.textContent = 'UNGGAH FOTO LAGI'; }
   }
 }
 
