@@ -1039,7 +1039,66 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
 }
 
 function startBackgroundPhotoUpload(imageData, requestId, token) {
-  runPhotoUpload(imageData, requestId, token, 1);
+  if (!imageData || !requestId || !token) return;
+
+  // Hindari foto yang sama masuk antrean atau diproses dua kali.
+  if (
+    activePhotoUploads.has(requestId) ||
+    queuedPhotoUploadIds.has(requestId)
+  ) {
+    return;
+  }
+
+  photoUploadQueue.push({ imageData, requestId, token });
+  queuedPhotoUploadIds.add(requestId);
+
+  const waiting = photoUploadQueue.length - 1;
+  updatePhotoState(
+    requestId,
+    waiting > 0
+      ? 'Menunggu giliran upload (' + waiting + ' foto di depan)...'
+      : 'Menyiapkan upload foto...',
+    ''
+  );
+
+  processPhotoUploadQueue();
+}
+
+// Upload foto dijalankan SATU PER SATU agar Apps Script dan Google Drive
+// tidak menerima banyak permintaan upload secara bersamaan.
+async function processPhotoUploadQueue() {
+  if (isPhotoUploadQueueRunning) return;
+  isPhotoUploadQueueRunning = true;
+
+  try {
+    while (photoUploadQueue.length > 0) {
+      const item = photoUploadQueue.shift();
+
+      try {
+        if (!navigator.onLine) {
+          throw new Error('Koneksi internet terputus. Foto tetap tersimpan di tablet.');
+        }
+
+        await runPhotoUpload(
+          item.imageData,
+          item.requestId,
+          item.token,
+          1
+        );
+      } catch (error) {
+        console.error('ANTREAN UPLOAD FOTO:', item.requestId, error);
+      } finally {
+        queuedPhotoUploadIds.delete(item.requestId);
+      }
+    }
+  } finally {
+    isPhotoUploadQueueRunning = false;
+
+    // Menangani foto baru yang masuk tepat saat antrean selesai.
+    if (photoUploadQueue.length > 0) {
+      processPhotoUploadQueue();
+    }
+  }
 }
 
 
@@ -1445,6 +1504,9 @@ function startBackgroundPhotoUpload(imageData, requestId, token) {
     let isPhotoCaptureRunning = false;
     let photoCameraBusy = false;
     const activePhotoUploads = new Set();
+    const photoUploadQueue = [];
+    const queuedPhotoUploadIds = new Set();
+    let isPhotoUploadQueueRunning = false;
 
     async function enqueuePhotoCapture(response, item) {
       if (!response || !response.requestId) return;
