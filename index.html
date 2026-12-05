@@ -433,7 +433,7 @@
     // =====================================
 
     const SCRIPT_URL =
-      'https://script.google.com/macros/s/AKfycbwOUQ9OnNAb0tEwr9fHq4PuUUQtuPPlG2pT_2wN3wFkCPrTfo1aeKDSv9ypJF57BJPb/exec';
+      'https://script.google.com/macros/s/AKfycbwNxD6aXgweRKpwhZSzYuB7EUuz3Ri68Qw8ggAK5G-o1-wuTfJNzHMe_mT1tw2I1hap/exec';
     
     const GOOGLE_CLIENT_ID =
       '373449956803-0d4oljbn26l1esnfkm427k0dj8t4hcq3.apps.googleusercontent.com';
@@ -951,7 +951,7 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
         uploadElements = submitPhotoInBackground(imageData, requestId, token);
 
         let lastStatusError = null;
-        let statusChecksSucceeded = 0;
+        let successfulStatusChecks = 0;
 
         for (let check = 0; check < 12; check++) {
           await new Promise(resolve => setTimeout(resolve, 3000));
@@ -963,12 +963,11 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
           let result;
           try {
             result = await checkPhotoStatus(requestId, token);
-            statusChecksSucceeded++;
+            successfulStatusChecks++;
             lastStatusError = null;
           } catch (statusError) {
-            // Simpan error pemeriksaan status. Jangan disembunyikan,
-            // karena ini berbeda dari kegagalan upload ke Google Drive.
             lastStatusError = statusError;
+            console.warn('STATUS FOTO TIDAK BISA DIPERIKSA:', requestId, statusError);
             continue;
           }
 
@@ -992,17 +991,16 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
           }
         }
 
-        if (statusChecksSucceeded === 0 && lastStatusError) {
+        if (successfulStatusChecks === 0 && lastStatusError) {
           throw new Error(
-            'Gagal memeriksa status foto dari server: ' +
-            (lastStatusError.message || String(lastStatusError)) +
-            ' Foto tetap tersimpan di tablet dan bisa dicoba ulang.'
+            'Endpoint pemeriksaan status foto gagal: ' +
+            (lastStatusError.message || String(lastStatusError))
           );
         }
 
         throw new Error(
-          'Server belum mengonfirmasi foto tersimpan setelah 12 pemeriksaan. ' +
-          'Foto tetap tersimpan di tablet dan bisa dicoba ulang.'
+          'Server menerima pemeriksaan status, tetapi foto belum dikonfirmasi tersimpan. ' +
+          'Periksa tab LOG_UPLOAD_FOTO di Spreadsheet.'
         );
       } catch (error) {
         lastError = error;
