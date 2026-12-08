@@ -175,10 +175,11 @@
     .attendance-queue-header small { opacity:.88; }
     .attendance-queue-content { padding:12px; overflow-y:auto; flex:1; }
     .attendance-queue h4 { margin:0 0 10px; color:#0f172a; font-size:14px; }
-    .attendance-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; margin-bottom:12px; }
-    .attendance-count { background:#f1f5f9; border-radius:8px; padding:8px 5px; text-align:center; }
-    .attendance-count strong { display:block; font-size:20px; color:#0f172a; }
-    .attendance-count span { font-size:10px; color:#64748b; }
+    /* Penghitung menjadi bagian dari header, mengikuti desain panel foto. */
+    .attendance-queue-header .attendance-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; margin-top:11px; margin-bottom:0; }
+    .attendance-queue-header .attendance-count { background:rgba(255,255,255,.14); border:1px solid rgba(255,255,255,.18); border-radius:8px; padding:7px 4px; text-align:center; }
+    .attendance-queue-header .attendance-count strong { display:block; font-size:19px; line-height:1.2; color:#fff; }
+    .attendance-queue-header .attendance-count span { display:block; color:rgba(255,255,255,.9); font-size:9px; margin-top:2px; }
     .attendance-table-wrap { overflow-x:auto; }
     .attendance-table { width:100%; border-collapse:collapse; font-size:11px; table-layout:fixed; }
     .attendance-table th,.attendance-table td { padding:8px 5px; border-bottom:1px solid #e2e8f0; text-align:left; vertical-align:middle; overflow-wrap:anywhere; }
@@ -336,10 +337,10 @@
       .panel { padding:12px; }
       .attendance-queue, .chat-panel { min-height:500px; max-height:calc(100vh - 175px); }
       .attendance-queue-content, #photoQueue { padding:9px; }
-      .attendance-counts { gap:4px; }
-      .attendance-count { padding:7px 3px; }
-      .attendance-count strong { font-size:17px; }
-      .attendance-count span { font-size:9px; }
+      .attendance-queue-header .attendance-counts { gap:4px; margin-top:8px; }
+      .attendance-queue-header .attendance-count { padding:6px 2px; }
+      .attendance-queue-header .attendance-count strong { font-size:16px; }
+      .attendance-queue-header .attendance-count span { font-size:8px; }
       .photo-counts { gap:4px; margin-top:8px; }
       .photo-count { padding:6px 2px; }
       .photo-count strong { font-size:16px; }
@@ -386,13 +387,13 @@
       <div class="attendance-queue-header">
         <h3>ROOM CHAT ANTREAN</h3>
         <small>Pantau status setiap scan sampai masuk Spreadsheet</small>
-      </div>
-      <div class="attendance-queue-content">
-        <div class="attendance-counts">
+        <div class="attendance-counts" aria-live="polite">
           <div class="attendance-count"><strong id="countPending">0</strong><span>MENUNGGU</span></div>
           <div class="attendance-count"><strong id="countSuccess">0</strong><span>BERHASIL</span></div>
           <div class="attendance-count"><strong id="countFailed">0</strong><span>GAGAL</span></div>
         </div>
+      </div>
+      <div class="attendance-queue-content">
         <div class="attendance-table-wrap">
           <table class="attendance-table">
             <thead><tr><th>WAKTU / NAMA</th><th>AKTIVITAS</th><th>STATUS</th><th></th></tr></thead>
