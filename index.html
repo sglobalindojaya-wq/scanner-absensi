@@ -175,10 +175,10 @@
     .attendance-queue-header small { opacity:.88; }
     .attendance-queue-content { padding:12px; overflow-y:auto; flex:1; }
     .attendance-queue h4 { margin:0 0 10px; color:#0f172a; font-size:14px; }
-    .attendance-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; margin-bottom:12px; }
-    .attendance-count { background:#f1f5f9; border-radius:8px; padding:8px 5px; text-align:center; }
-    .attendance-count strong { display:block; font-size:20px; color:#0f172a; }
-    .attendance-count span { font-size:10px; color:#64748b; }
+    .attendance-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; margin-top:11px; }
+    .attendance-count { background:rgba(255,255,255,.14); border:1px solid rgba(255,255,255,.18); border-radius:8px; padding:7px 4px; text-align:center; }
+    .attendance-count strong { display:block; font-size:19px; line-height:1.2; color:#fff; }
+    .attendance-count span { display:block; margin-top:2px; font-size:9px; color:rgba(255,255,255,.9); }
     .attendance-table-wrap { overflow-x:auto; }
     .attendance-table { width:100%; border-collapse:collapse; font-size:11px; table-layout:fixed; }
     .attendance-table th,.attendance-table td { padding:8px 5px; border-bottom:1px solid #e2e8f0; text-align:left; vertical-align:middle; overflow-wrap:anywhere; }
@@ -402,13 +402,13 @@
       <div class="attendance-queue-header">
         <h3>ROOM CHAT ANTREAN</h3>
         <small>Pantau status setiap scan sampai masuk Spreadsheet</small>
-      </div>
-      <div class="attendance-queue-content">
-        <div class="attendance-counts">
+        <div class="attendance-counts" aria-live="polite">
           <div class="attendance-count"><strong id="countPending">0</strong><span>MENUNGGU</span></div>
           <div class="attendance-count"><strong id="countSuccess">0</strong><span>BERHASIL</span></div>
           <div class="attendance-count"><strong id="countFailed">0</strong><span>GAGAL</span></div>
         </div>
+      </div>
+      <div class="attendance-queue-content">
         <div class="attendance-table-wrap">
           <table class="attendance-table">
             <thead><tr><th>WAKTU / NAMA</th><th>AKTIVITAS</th><th>STATUS</th><th></th></tr></thead>
@@ -1682,7 +1682,11 @@ function startBackgroundPhotoUpload(imageData, requestId, token) {
             showPhotoPreview(task.queueItem, imageData);
             updatePhotoState(requestId,
               'MENUNGGU · Foto siap, menunggu konfirmasi server', '');
-            if (saved.serverReady) startBackgroundPhotoUpload(imageData, requestId, saved.token);
+            if (saved.serverReady) {
+              startBackgroundPhotoUpload(imageData, requestId, saved.token);
+            } else {
+              addPhotoRetryButton(requestId, 'confirm');
+            }
           } catch (photoError) {
             const saved = (await getPhotoTasks()).find(x => x.requestId === requestId) || {
               requestId, token: task.item.token, createdAt: Date.now()
@@ -1714,7 +1718,8 @@ function startBackgroundPhotoUpload(imageData, requestId, token) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'queue-retry photo-retry';
-      button.textContent = mode === 'capture' ? 'Coba foto lagi' : 'Coba upload lagi';
+      button.textContent = mode === 'capture' ? 'Coba foto lagi' :
+        (mode === 'confirm' ? 'Coba lagi' : 'Coba upload lagi');
       button.addEventListener('click', () => retryPhotoTask(requestId, mode));
       card.appendChild(button);
     }
@@ -1726,7 +1731,15 @@ function startBackgroundPhotoUpload(imageData, requestId, token) {
       const card = document.getElementById('photo-' + requestId);
       const button = card && card.querySelector('.photo-retry');
       if (button) button.remove();
-      if (mode === 'capture' || !task.imageData) {
+      if (mode === 'confirm' || (!task.serverReady && task.imageData)) {
+        updatePhotoState(requestId, 'DIPROSES · Meminta konfirmasi absensi kembali...', 'sending');
+        await retryAttendance(requestId);
+        const refreshed = (await getPhotoTasks()).find(x => x.requestId === requestId);
+        if (refreshed && !refreshed.serverReady && refreshed.imageData) {
+          updatePhotoState(requestId, '✕ GAGAL · Konfirmasi server belum diterima. Silakan coba lagi.', 'failed');
+          addPhotoRetryButton(requestId, 'confirm');
+        }
+      } else if (mode === 'capture' || !task.imageData) {
         task.status = 'CAPTURING';
         task.lastError = '';
         await savePhotoTask(task);
@@ -1771,8 +1784,13 @@ function startBackgroundPhotoUpload(imageData, requestId, token) {
             continue;
           }
           if (task.imageData && googleIdToken) {
-            updatePhotoState(task.requestId, 'DIPROSES · Melanjutkan upload foto...', 'sending');
-            if (task.serverReady) startBackgroundPhotoUpload(task.imageData, task.requestId, task.token);
+            if (task.serverReady) {
+              updatePhotoState(task.requestId, 'DIPROSES · Melanjutkan upload foto...', 'sending');
+              startBackgroundPhotoUpload(task.imageData, task.requestId, task.token);
+            } else {
+              updatePhotoState(task.requestId, 'MENUNGGU · Foto siap, menunggu konfirmasi server', '');
+              addPhotoRetryButton(task.requestId, 'confirm');
+            }
             continue;
           }
           if (!task.imageData && googleIdToken &&
