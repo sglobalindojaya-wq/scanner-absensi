@@ -1029,7 +1029,7 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
   if (activePhotoUploads.has(requestId)) return;
   activePhotoUploads.add(requestId);
 
-  let lastError = null;
+  let uploadElements = null;
 
   try {
     const tasks = await getPhotoTasks();
@@ -1044,109 +1044,126 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
       throw new Error('Koneksi internet terputus. Foto tetap tersimpan di tablet.');
     }
 
-    // MODE UJI: hanya satu kali pengiriman. Tidak ada retry otomatis,
-    // supaya penyebab kegagalan pertama terlihat jelas di roomchat.
-    let uploadElements = null;
-    try {
-      updatePhotoState(
-        requestId,
-        'DIPROSES · Mengunggah foto ke Google Drive...',
-        'sending'
-      );
+    updatePhotoState(
+      requestId,
+      'DIPROSES · Mengunggah foto ke Google Drive...',
+      'sending'
+    );
 
-      uploadElements = submitPhotoInBackground(imageData, requestId, token);
-      activePhotoUploadElements = uploadElements;
+    uploadElements = submitPhotoInBackground(imageData, requestId, token);
+    activePhotoUploadElements = uploadElements;
 
-      for (let check = 0; check < 12; check++) {
-        await new Promise(resolve => setTimeout(resolve, 3000));
+    // Status "masih menunggu/sedang diproses" BUKAN kegagalan.
+    // Terus periksa sampai server menyatakan BERHASIL atau GAGAL.
+    let consecutiveStatusErrors = 0;
 
-        if (!navigator.onLine) {
-          throw new Error('Koneksi internet terputus. Foto tetap tersimpan di tablet.');
-        }
+    while (true) {
+      await new Promise(resolve => setTimeout(resolve, 3000));
 
-        let result;
-        try {
-          result = await checkPhotoStatus(requestId, token);
-        } catch (statusError) {
-          lastError = new Error(
-            'Tidak dapat memeriksa status upload: ' +
-            (statusError.message || String(statusError))
+      if (!navigator.onLine) {
+        throw new Error('Koneksi internet terputus. Foto tetap tersimpan di tablet.');
+      }
+
+      let result;
+      try {
+        result = await checkPhotoStatus(requestId, token);
+        consecutiveStatusErrors = 0;
+      } catch (statusError) {
+        consecutiveStatusErrors++;
+        updatePhotoState(
+          requestId,
+          'DIPROSES · Menunggu respons server (' + consecutiveStatusErrors + '/4)...',
+          'sending'
+        );
+
+        // Gangguan pemeriksaan sesaat tidak langsung dianggap gagal.
+        if (consecutiveStatusErrors >= 4) {
+          throw new Error(
+            'Server tidak dapat dihubungi setelah beberapa kali pemeriksaan. Foto tetap tersimpan di tablet.'
           );
-          continue;
         }
-
-        if (result && result.success) {
-          task.status = 'DONE';
-          task.completedAt = Date.now();
-          task.imageData = '';
-          task.lastError = '';
-          await savePhotoTask(task);
-          updatePhotoState(requestId, '✓ TERSIMPAN · Foto berhasil di Google Drive', 'done');
-
-          const successCard = document.getElementById('photo-' + requestId);
-          const button = successCard && successCard.querySelector('.photo-retry');
-          if (button) button.remove();
-          return;
-        }
-
-        if (result && result.message &&
-            result.message !== 'Foto belum tersimpan.') {
-          throw new Error(result.message);
-        }
-
-        if (result && result.error) {
-          throw new Error(result.error);
-        }
+        continue;
       }
 
-      throw lastError || new Error(
-        'Tidak ada konfirmasi dari server setelah 36 detik. Periksa Apps Script Executions.'
-      );
-    } catch (error) {
-      lastError = error;
-    } finally {
-      if (uploadElements) {
-        try { uploadElements.form.remove(); } catch (e) {}
-        try { uploadElements.iframe.remove(); } catch (e) {}
+      if (result && result.success) {
+        task.status = 'DONE';
+        task.completedAt = Date.now();
+        task.imageData = '';
+        task.lastError = '';
+        await savePhotoTask(task);
+        updatePhotoState(
+          requestId,
+          '✓ TERSIMPAN · Foto berhasil di Google Drive',
+          'done'
+        );
+
+        const successCard = document.getElementById('photo-' + requestId);
+        const button = successCard && successCard.querySelector('.photo-retry');
+        if (button) button.remove();
+        return;
       }
-      if (activePhotoUploadElements === uploadElements) {
-        activePhotoUploadElements = null;
+
+      const serverMessage = String(
+        result && (result.message || result.error) || ''
+      ).trim();
+
+      // Ini respons normal ketika Apps Script masih memproses upload.
+      // Jangan mengubahnya menjadi GAGAL.
+      if (
+        serverMessage === 'Foto masih menunggu atau sedang diproses.' ||
+        serverMessage === 'Foto belum tersimpan.' ||
+        /masih menunggu|sedang diproses|sedang diproses/i.test(serverMessage)
+      ) {
+        updatePhotoState(
+          requestId,
+          'DIPROSES · Foto sedang disimpan ke Google Drive...',
+          'sending'
+        );
+        continue;
+      }
+
+      // Status GAGAL dari sheet FOTO_UPLOAD atau pesan error server
+      // baru dianggap gagal setelah server benar-benar mengembalikannya.
+      if (serverMessage) {
+        throw new Error(serverMessage);
+      }
+
+      // Respons kosong/tidak dikenal diperlakukan sebagai gangguan sementara,
+      // bukan langsung menggagalkan upload.
+      consecutiveStatusErrors++;
+      if (consecutiveStatusErrors >= 4) {
+        throw new Error(
+          'Respons status server tidak valid setelah beberapa kali pemeriksaan. Foto tetap tersimpan di tablet.'
+        );
       }
     }
-
-    const latestTasks = await getPhotoTasks().catch(() => []);
-    const latestTask = latestTasks.find(x => x.requestId === requestId);
-    if (latestTask) {
-      latestTask.status = 'FAILED';
-      latestTask.lastError = lastError
-        ? (lastError.message || String(lastError))
-        : 'Upload foto belum berhasil.';
-      // imageData tetap disimpan agar dapat dicoba ulang.
-      await savePhotoTask(latestTask);
-    }
-
-    const errorMessage = latestTask && latestTask.lastError
-      ? latestTask.lastError
-      : 'Periksa koneksi dan folder Google Drive.';
-    updatePhotoState(requestId, '✕ GAGAL · ' + errorMessage, 'failed');
-    addPhotoRetryButton(requestId, 'upload');
 
   } catch (error) {
     const latestTasks = await getPhotoTasks().catch(() => []);
     const latestTask = latestTasks.find(x => x.requestId === requestId);
+
     if (latestTask) {
       latestTask.status = 'FAILED';
       latestTask.lastError = error.message || String(error);
+      // imageData tetap dipertahankan supaya upload dapat dicoba ulang.
       await savePhotoTask(latestTask);
     }
 
     updatePhotoState(
       requestId,
-      '✕ GAGAL · ' + (error.message || 'Periksa koneksi internet.'),
+      '✕ GAGAL · ' + (error.message || 'Terjadi gangguan saat upload foto.'),
       'failed'
     );
     addPhotoRetryButton(requestId, 'upload');
+
   } finally {
+    if (uploadElements) {
+      try { uploadElements.form.remove(); } catch (e) {}
+      try { uploadElements.iframe.remove(); } catch (e) {}
+    }
+    if (activePhotoUploadElements === uploadElements) {
+      activePhotoUploadElements = null;
+    }
     activePhotoUploads.delete(requestId);
   }
 }
