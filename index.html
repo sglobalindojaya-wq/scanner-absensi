@@ -1090,8 +1090,36 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
   }
 }
 
+// Upload foto dijalankan SATU PER SATU agar Apps Script dan Google Drive
+// tidak menerima ratusan POST secara bersamaan dari antrean tablet.
+const photoUploadQueue = new Map();
+let photoUploadQueueRunning = false;
+
 function startBackgroundPhotoUpload(imageData, requestId, token) {
-  runPhotoUpload(imageData, requestId, token, 1);
+  if (!imageData || !requestId || !token) return;
+  if (activePhotoUploads.has(requestId) || photoUploadQueue.has(requestId)) return;
+
+  photoUploadQueue.set(requestId, { imageData, requestId, token });
+  processBackgroundPhotoUploadQueue();
+}
+
+async function processBackgroundPhotoUploadQueue() {
+  if (photoUploadQueueRunning) return;
+  photoUploadQueueRunning = true;
+
+  try {
+    while (photoUploadQueue.size) {
+      const [requestId, task] = photoUploadQueue.entries().next().value;
+      photoUploadQueue.delete(requestId);
+      await runPhotoUpload(task.imageData, task.requestId, task.token, 1);
+      // Jeda singkat memberi ruang bagi Apps Script/Drive menyelesaikan
+      // penulisan sebelum foto berikutnya dikirim.
+      await new Promise(resolve => setTimeout(resolve, 700));
+    }
+  } finally {
+    photoUploadQueueRunning = false;
+    if (photoUploadQueue.size) processBackgroundPhotoUploadQueue();
+  }
 }
 
 
@@ -1811,7 +1839,9 @@ function startBackgroundPhotoUpload(imageData, requestId, token) {
       try {
         const tasks = await getPhotoTasks();
         tasks.forEach(task => {
-          if (task.status === 'FAILED' && task.imageData && task.serverReady) {
+          // Pulihkan semua foto yang belum DONE, termasuk yang tertinggal
+          // saat tab tertutup atau upload lama terputus.
+          if (task.status !== 'DONE' && task.imageData && task.serverReady) {
             startBackgroundPhotoUpload(task.imageData, task.requestId, task.token);
           }
         });
