@@ -447,6 +447,11 @@
           <div class="photo-count"><strong id="photoCountSuccess">0</strong><span>BERHASIL</span></div>
           <div class="photo-count"><strong id="photoCountFailed">0</strong><span>GAGAL</span></div>
         </div>
+        <button type="button" id="uploadOnePhotoButton" class="queue-retry"
+                style="margin-top:8px;width:auto;background:#0f766e;"
+                onclick="uploadOnePendingPhoto()">
+          UNGGAH 1 FOTO
+        </button>
         <button type="button" id="clearPhotoButton" class="queue-retry"
                 style="margin-top:10px;width:auto;"
                 onclick="clearPhotoHistoryManually()">
@@ -1027,74 +1032,69 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
       throw new Error('Koneksi internet terputus. Foto tetap tersimpan di tablet.');
     }
 
-    // Tiga percobaan otomatis. Jika tetap gagal, foto tetap di IndexedDB
-    // dan pengguna dapat mengirim ulang melalui tombol pada kartu foto.
-    for (let currentAttempt = 1; currentAttempt <= 3; currentAttempt++) {
-      let uploadElements = null;
+    // MODE UJI: hanya satu kali pengiriman. Tidak ada retry otomatis,
+    // supaya penyebab kegagalan pertama terlihat jelas di roomchat.
+    let uploadElements = null;
+    try {
+      updatePhotoState(
+        requestId,
+        'MENGUJI UPLOAD 1 FOTO ke Google Drive...',
+        ''
+      );
 
-      try {
+      uploadElements = submitPhotoInBackground(imageData, requestId, token);
+
+      for (let check = 0; check < 12; check++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+
         if (!navigator.onLine) {
           throw new Error('Koneksi internet terputus. Foto tetap tersimpan di tablet.');
         }
 
-        updatePhotoState(
-          requestId,
-          currentAttempt === 1
-            ? 'Mengunggah foto ke Google Drive...'
-            : 'Mencoba upload ulang (' + currentAttempt + '/3)...',
-          ''
-        );
-
-        uploadElements = submitPhotoInBackground(imageData, requestId, token);
-
-        for (let check = 0; check < 12; check++) {
-          await new Promise(resolve => setTimeout(resolve, 3000));
-
-          if (!navigator.onLine) {
-            throw new Error('Koneksi internet terputus. Foto tetap tersimpan di tablet.');
-          }
-
-          let result;
-          try {
-            result = await checkPhotoStatus(requestId, token);
-          } catch (statusError) {
-            continue;
-          }
-
-          if (result && result.success) {
-            task.status = 'DONE';
-            task.completedAt = Date.now();
-            task.imageData = '';
-            task.lastError = '';
-            await savePhotoTask(task);
-            updatePhotoState(requestId, '✓ Foto berhasil tersimpan di Google Drive.', 'done');
-
-            const successCard = document.getElementById('photo-' + requestId);
-            const button = successCard && successCard.querySelector('.photo-retry');
-            if (button) button.remove();
-            return;
-          }
-
-          if (result && result.message &&
-              result.message !== 'Foto belum tersimpan.') {
-            throw new Error(result.message);
-          }
+        let result;
+        try {
+          result = await checkPhotoStatus(requestId, token);
+        } catch (statusError) {
+          lastError = new Error(
+            'Tidak dapat memeriksa status upload: ' +
+            (statusError.message || String(statusError))
+          );
+          continue;
         }
 
-        throw new Error('Belum ada konfirmasi dari Google Drive.');
-      } catch (error) {
-        lastError = error;
-      } finally {
-        if (uploadElements) {
-          uploadElements.form.remove();
-          uploadElements.iframe.remove();
+        if (result && result.success) {
+          task.status = 'DONE';
+          task.completedAt = Date.now();
+          task.imageData = '';
+          task.lastError = '';
+          await savePhotoTask(task);
+          updatePhotoState(requestId, '✓ Foto berhasil tersimpan di Google Drive.', 'done');
+
+          const successCard = document.getElementById('photo-' + requestId);
+          const button = successCard && successCard.querySelector('.photo-retry');
+          if (button) button.remove();
+          return;
+        }
+
+        if (result && result.message &&
+            result.message !== 'Foto belum tersimpan.') {
+          throw new Error(result.message);
+        }
+
+        if (result && result.error) {
+          throw new Error(result.error);
         }
       }
 
-      if (currentAttempt < 3 && navigator.onLine) {
-        await new Promise(resolve => setTimeout(resolve, 2000));
-      } else {
-        break;
+      throw lastError || new Error(
+        'Tidak ada konfirmasi dari server setelah 36 detik. Periksa Apps Script Executions.'
+      );
+    } catch (error) {
+      lastError = error;
+    } finally {
+      if (uploadElements) {
+        uploadElements.form.remove();
+        uploadElements.iframe.remove();
       }
     }
 
@@ -1135,35 +1135,77 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
   }
 }
 
-// Upload foto dijalankan SATU PER SATU agar Apps Script dan Google Drive
-// tidak menerima ratusan POST secara bersamaan dari antrean tablet.
+// MODE UJI: semua upload otomatis dihentikan.
+// Foto hanya dimasukkan ke daftar lokal; tidak ada POST ke server
+// sampai admin menekan tombol "UNGGAH 1 FOTO".
 const photoUploadQueue = new Map();
 let photoUploadQueueRunning = false;
 
 function startBackgroundPhotoUpload(imageData, requestId, token) {
   if (!imageData || !requestId || !token) return;
   if (activePhotoUploads.has(requestId) || photoUploadQueue.has(requestId)) return;
-
   photoUploadQueue.set(requestId, { imageData, requestId, token });
-  processBackgroundPhotoUploadQueue();
+  updatePhotoState(
+    requestId,
+    'MENUNGGU UJI UPLOAD MANUAL. Belum dikirim ke server.',
+    ''
+  );
 }
 
-async function processBackgroundPhotoUploadQueue() {
-  if (photoUploadQueueRunning) return;
+async function uploadOnePendingPhoto() {
+  const button = document.getElementById('uploadOnePhotoButton');
+  if (photoUploadQueueRunning || (button && button.disabled)) return;
+
   photoUploadQueueRunning = true;
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'SEDANG MENGUJI 1 FOTO...';
+  }
 
   try {
-    while (photoUploadQueue.size) {
-      const [requestId, task] = photoUploadQueue.entries().next().value;
-      photoUploadQueue.delete(requestId);
-      await runPhotoUpload(task.imageData, task.requestId, task.token, 1);
-      // Jeda singkat memberi ruang bagi Apps Script/Drive menyelesaikan
-      // penulisan sebelum foto berikutnya dikirim.
-      await new Promise(resolve => setTimeout(resolve, 700));
+    const tasks = await getPhotoTasks();
+    const next = tasks.find(task =>
+      task.status !== 'DONE' &&
+      task.imageData &&
+      task.serverReady &&
+      task.requestId &&
+      task.token
+    );
+
+    if (!next) {
+      const waitingForServer = tasks.some(task =>
+        task.status !== 'DONE' && task.imageData && !task.serverReady
+      );
+      showAttendanceNotification(
+        'TIDAK ADA FOTO SIAP UPLOAD',
+        waitingForServer
+          ? 'Ada foto yang belum mendapat konfirmasi absensi dari server.'
+          : 'Tidak ditemukan foto tersimpan yang perlu diuji.',
+        'error'
+      );
+      return;
     }
+
+    photoUploadQueue.delete(next.requestId);
+    await runPhotoUpload(
+      next.imageData,
+      next.requestId,
+      next.token,
+      1
+    );
+  } catch (error) {
+    showAttendanceNotification(
+      'GAGAL MEMULAI UPLOAD',
+      error.message || String(error),
+      'error'
+    );
   } finally {
     photoUploadQueueRunning = false;
-    if (photoUploadQueue.size) processBackgroundPhotoUploadQueue();
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'UNGGAH 1 FOTO';
+    }
+    updateQueueSummary();
   }
 }
 
@@ -1895,9 +1937,8 @@ async function processBackgroundPhotoUploadQueue() {
       }
     }
 
-    setInterval(() => {
-      if (navigator.onLine) retryStoredPhotoUploads();
-    }, 30000);
+    // MODE UJI: tidak ada retry upload otomatis berkala.
+    // Upload hanya berjalan saat tombol UNGGAH 1 FOTO ditekan.
 
     // =====================================
     // RESET SCANNER
