@@ -481,7 +481,7 @@
     // =====================================
 
     const SCRIPT_URL =
-      'https://script.google.com/macros/s/AKfycbzj2jLlYRbqMGDmWFPeapV5jsfQoPfjxVmpe18i_0f3yQXX-Oyvh0L-npfMPENLarwW/exec';
+      'https://script.google.com/macros/s/AKfycbwhdTRTssJWw2MUBFhQ-GzpsEhLToK72bNjs3GE8U-u-CeMSKaCxOflws3f15oMMdXq/exec';
     
     const GOOGLE_CLIENT_ID =
       '373449956803-0d4oljbn26l1esnfkm427k0dj8t4hcq3.apps.googleusercontent.com';
@@ -949,39 +949,40 @@ function updateQueueSummary() {
 
 function checkPhotoStatus(requestId, token) {
   return new Promise((resolve, reject) => {
-    const callbackName = 'photoStatus_' +
-      String(requestId).replace(/[^a-zA-Z0-9_$]/g, '') +
-      '_' + Date.now();
-
+    const callbackName = 'photoStatusCallback';
     const script = document.createElement('script');
     let settled = false;
+
+    // Hanya satu upload foto yang diizinkan pada mode uji manual.
+    // Hapus callback lama jika tertinggal dari permintaan sebelumnya.
+    try { delete window[callbackName]; } catch (ignored) {}
 
     const finish = (fn, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      delete window[callbackName];
+      try { delete window[callbackName]; } catch (ignored) {}
       script.remove();
       fn(value);
     };
 
     const timeout = setTimeout(() => {
       finish(reject, new Error('Konfirmasi server foto timeout.'));
-    }, 10000);
+    }, 15000);
 
     window[callbackName] = result => finish(resolve, result);
 
     const params = new URLSearchParams({
       action: 'photostatus',
-      requestId: requestId,
-      token: token,
+      requestId: String(requestId || ''),
+      token: String(token || ''),
       callback: callbackName
     });
 
     script.src = SCRIPT_URL + '?' + params.toString();
     script.onerror = () => finish(
       reject,
-      new Error('Gagal memeriksa status foto.')
+      new Error('Browser gagal memuat respons pemeriksaan status foto.')
     );
     document.body.appendChild(script);
   });
