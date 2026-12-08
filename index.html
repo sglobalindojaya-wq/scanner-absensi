@@ -213,6 +213,31 @@
 
     .chat-header strong { display: block; font-size: 16px; }
     .chat-header small { opacity: .85; }
+    .photo-counts {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 7px;
+      margin-top: 11px;
+    }
+    .photo-count {
+      background: rgba(255,255,255,.14);
+      border: 1px solid rgba(255,255,255,.18);
+      border-radius: 8px;
+      padding: 7px 4px;
+      text-align: center;
+    }
+    .photo-count strong {
+      display: block;
+      color: #fff;
+      font-size: 19px;
+      line-height: 1.2;
+    }
+    .photo-count span {
+      display: block;
+      color: rgba(255,255,255,.9);
+      font-size: 9px;
+      margin-top: 2px;
+    }
 
     #photoQueue {
       flex: 1;
@@ -315,6 +340,10 @@
       .attendance-count { padding:7px 3px; }
       .attendance-count strong { font-size:17px; }
       .attendance-count span { font-size:9px; }
+      .photo-counts { gap:4px; margin-top:8px; }
+      .photo-count { padding:6px 2px; }
+      .photo-count strong { font-size:16px; }
+      .photo-count span { font-size:8px; }
       .attendance-table th,.attendance-table td { padding:7px 3px; font-size:10px; }
       .queue-badge { font-size:9px; padding:3px 5px; }
       .queue-retry { font-size:9px; padding:5px; }
@@ -413,6 +442,11 @@
       <div class="chat-header">
         <strong>PROSES FOTO ABSENSI</strong>
         <small>Pengiriman foto berjalan di latar belakang</small>
+        <div class="photo-counts" aria-live="polite">
+          <div class="photo-count"><strong id="photoCountPending">0</strong><span>MENUNGGU</span></div>
+          <div class="photo-count"><strong id="photoCountSuccess">0</strong><span>BERHASIL</span></div>
+          <div class="photo-count"><strong id="photoCountFailed">0</strong><span>GAGAL</span></div>
+        </div>
         <button type="button" id="clearPhotoButton" class="queue-retry"
                 style="margin-top:10px;width:auto;"
                 onclick="clearPhotoHistoryManually()">
@@ -885,11 +919,22 @@ function updateQueueSummary() {
   );
   const done = states.filter(el => el.classList.contains('done')).length;
   const failed = states.filter(el => el.classList.contains('failed')).length;
-  const running = states.length - done - failed;
+  const total = states.length;
+  const waiting = Math.max(0, total - done - failed);
 
-  document.getElementById('queueSummary').textContent =
-    states.length + ' foto · ' + running + ' diproses · ' +
-    done + ' berhasil · ' + failed + ' perlu diperiksa';
+  // Header panel foto mengikuti pola penghitung pada roomchat absensi.
+  const pendingEl = document.getElementById('photoCountPending');
+  const successEl = document.getElementById('photoCountSuccess');
+  const failedEl = document.getElementById('photoCountFailed');
+  if (pendingEl) pendingEl.textContent = waiting;
+  if (successEl) successEl.textContent = done;
+  if (failedEl) failedEl.textContent = failed;
+
+  const summary = document.getElementById('queueSummary');
+  if (summary) {
+    summary.textContent = total + ' foto · ' + waiting + ' menunggu · ' +
+      done + ' berhasil · ' + failed + ' gagal';
+  }
 }
 
 function checkPhotoStatus(requestId, token) {
