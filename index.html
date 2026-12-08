@@ -175,11 +175,10 @@
     .attendance-queue-header small { opacity:.88; }
     .attendance-queue-content { padding:12px; overflow-y:auto; flex:1; }
     .attendance-queue h4 { margin:0 0 10px; color:#0f172a; font-size:14px; }
-    /* Penghitung menjadi bagian dari header, mengikuti desain panel foto. */
-    .attendance-queue-header .attendance-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; margin-top:11px; margin-bottom:0; }
-    .attendance-queue-header .attendance-count { background:rgba(255,255,255,.14); border:1px solid rgba(255,255,255,.18); border-radius:8px; padding:7px 4px; text-align:center; }
-    .attendance-queue-header .attendance-count strong { display:block; font-size:19px; line-height:1.2; color:#fff; }
-    .attendance-queue-header .attendance-count span { display:block; color:rgba(255,255,255,.9); font-size:9px; margin-top:2px; }
+    .attendance-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; margin-bottom:12px; }
+    .attendance-count { background:#f1f5f9; border-radius:8px; padding:8px 5px; text-align:center; }
+    .attendance-count strong { display:block; font-size:20px; color:#0f172a; }
+    .attendance-count span { font-size:10px; color:#64748b; }
     .attendance-table-wrap { overflow-x:auto; }
     .attendance-table { width:100%; border-collapse:collapse; font-size:11px; table-layout:fixed; }
     .attendance-table th,.attendance-table td { padding:8px 5px; border-bottom:1px solid #e2e8f0; text-align:left; vertical-align:middle; overflow-wrap:anywhere; }
@@ -337,10 +336,10 @@
       .panel { padding:12px; }
       .attendance-queue, .chat-panel { min-height:500px; max-height:calc(100vh - 175px); }
       .attendance-queue-content, #photoQueue { padding:9px; }
-      .attendance-queue-header .attendance-counts { gap:4px; margin-top:8px; }
-      .attendance-queue-header .attendance-count { padding:6px 2px; }
-      .attendance-queue-header .attendance-count strong { font-size:16px; }
-      .attendance-queue-header .attendance-count span { font-size:8px; }
+      .attendance-counts { gap:4px; }
+      .attendance-count { padding:7px 3px; }
+      .attendance-count strong { font-size:17px; }
+      .attendance-count span { font-size:9px; }
       .photo-counts { gap:4px; margin-top:8px; }
       .photo-count { padding:6px 2px; }
       .photo-count strong { font-size:16px; }
@@ -387,13 +386,13 @@
       <div class="attendance-queue-header">
         <h3>ROOM CHAT ANTREAN</h3>
         <small>Pantau status setiap scan sampai masuk Spreadsheet</small>
-        <div class="attendance-counts" aria-live="polite">
+      </div>
+      <div class="attendance-queue-content">
+        <div class="attendance-counts">
           <div class="attendance-count"><strong id="countPending">0</strong><span>MENUNGGU</span></div>
           <div class="attendance-count"><strong id="countSuccess">0</strong><span>BERHASIL</span></div>
           <div class="attendance-count"><strong id="countFailed">0</strong><span>GAGAL</span></div>
         </div>
-      </div>
-      <div class="attendance-queue-content">
         <div class="attendance-table-wrap">
           <table class="attendance-table">
             <thead><tr><th>WAKTU / NAMA</th><th>AKTIVITAS</th><th>STATUS</th><th></th></tr></thead>
@@ -1157,32 +1156,14 @@ const photoUploadQueue = new Map();
 let photoUploadQueueRunning = false;
 
 function startBackgroundPhotoUpload(imageData, requestId, token) {
-  if (!imageData || !requestId || !token || photoUploadsStopped) return;
+  if (!imageData || !requestId || !token) return;
   if (activePhotoUploads.has(requestId) || photoUploadQueue.has(requestId)) return;
   photoUploadQueue.set(requestId, { imageData, requestId, token });
-  updatePhotoState(requestId, 'MENUNGGU GILIRAN UPLOAD OTOMATIS...', '');
-  processBackgroundPhotoUploadQueue();
-}
-
-// Upload foto berjalan sendiri secara berurutan di belakang layar.
-// Proses ini tidak menghentikan scanner; scanner hanya berhenti saat mengambil foto.
-async function processBackgroundPhotoUploadQueue() {
-  if (photoUploadQueueRunning || photoUploadsStopped) return;
-  photoUploadQueueRunning = true;
-  try {
-    while (photoUploadQueue.size && !photoUploadsStopped) {
-      const [requestId, task] = photoUploadQueue.entries().next().value;
-      photoUploadQueue.delete(requestId);
-      await runPhotoUpload(task.imageData, task.requestId, task.token, 1);
-    }
-  } finally {
-    photoUploadQueueRunning = false;
-    updateQueueSummary();
-    // Menangani foto baru yang masuk tepat saat antrean upload selesai.
-    if (photoUploadQueue.size && !photoUploadsStopped) {
-      processBackgroundPhotoUploadQueue();
-    }
-  }
+  updatePhotoState(
+    requestId,
+    'MENUNGGU UJI UPLOAD MANUAL. Belum dikirim ke server.',
+    ''
+  );
 }
 
 async function uploadOnePendingPhoto() {
@@ -2119,13 +2100,14 @@ async function uploadOnePendingPhoto() {
         ? crypto.randomUUID()
         : Date.now() + '_' + Math.random().toString(36).slice(2);
       const createdAt = Date.now();
-      const fixedScanTime = scannedAt || new Date(createdAt).toISOString();
+      const fixedScannedAt = scannedAt || new Date(createdAt).toISOString();
 
       try {
         const existingPending = await getPendingAttendance();
         if (existingPending.some(item => item.token === token)) {
           throw new Error('QR ini masih memiliki absensi yang menunggu sinkronisasi.');
         }
+
         const existingPhotos = await getPhotoTasks();
         const unresolved = existingPhotos.find(item =>
           item.token === token &&
@@ -2135,72 +2117,78 @@ async function uploadOnePendingPhoto() {
           throw new Error('QR ini masih memiliki proses foto yang belum selesai.');
         }
 
-        // 1) Simpan dan tampilkan antrean ABSENSI terlebih dahulu.
-        // Timestamp selalu berasal dari saat QR terbaca, bukan waktu upload.
+        // 1. SIMPAN DATA ABSENSI KE ANTREAN ROOMCHAT TERLEBIH DAHULU.
+        // Timestamp memakai waktu saat QR dipindai, bukan waktu upload.
         const attendanceItem = {
           requestId,
           token,
           createdAt,
-          scannedAt: fixedScanTime,
-          name: 'Memproses karyawan...',
+          scannedAt: fixedScannedAt,
+          name: 'Menunggu konfirmasi server',
           activity: '-',
-          status: 'PENDING'
+          status: 'SENDING'
         };
         await savePendingAttendance(attendanceItem);
         saveAttendanceHistory({
           requestId,
           name: attendanceItem.name,
           activity: attendanceItem.activity,
-          scannedAt: fixedScanTime,
+          scannedAt: fixedScannedAt,
           createdAt,
-          status: 'PENDING'
+          status: 'SENDING'
         });
         await renderAttendanceQueue();
 
-        // 2) Setelah data terlihat di roomchat, siapkan kartu foto dan ambil foto.
+        // 2. SETELAH DATA ABSENSI TAMPIL DI ROOMCHAT, BUAT TUGAS FOTO TERPISAH.
         const photoTask = {
           requestId,
           token,
           createdAt,
-          scannedAt: fixedScanTime,
-          name: 'Memproses karyawan...',
+          scannedAt: fixedScannedAt,
+          name: 'Menunggu konfirmasi server',
           activity: '-',
           imageData: '',
           serverReady: false,
           status: 'CAPTURING'
         };
         await savePhotoTask(photoTask);
-        const card = addPhotoQueueItem(photoTask);
+        const photoCard = addPhotoQueueItem(photoTask);
+
+        // 3. MULAI KIRIM ABSENSI KE SPREADSHEET DI LATAR BELAKANG.
+        // Tugas foto sudah tersimpan agar respons server tidak mendahului
+        // pembuatan tugas foto dan status serverReady tidak tertimpa.
+        syncPendingAttendanceQueue();
+
         photoCaptureTasks.push({
           requestId,
           response: photoTask,
           item: { token },
-          queueItem: card
+          queueItem: photoCard
         });
+
+        // 4. FOTO DIPROSES TERPISAH; ROOMCHAT ABSENSI SUDAH TERISI.
         processPhotoCaptureQueue();
 
-        // 3) Sinkronisasi Spreadsheet berjalan bersamaan dengan proses foto.
-        // Tidak ditunggu agar pengambilan foto dan scan berikutnya tidak tertahan.
-        syncPendingAttendanceQueue();
-
         showMessage(
-          'QR DITERIMA · DATA MASUK ANTREAN ABSENSI\nFoto sedang diambil. Scanner aktif kembali setelah pengambilan foto selesai.',
+          'BERHASIL MASUK ANTREAN\\nData absensi sedang dikirim ke Spreadsheet. Foto diproses di latar belakang.',
           'success'
         );
         showAttendanceNotification(
-          'QR DITERIMA',
-          'Data masuk roomchat absensi. Foto sedang diambil dan akan diunggah otomatis di latar belakang.',
+          '✓ BERHASIL MASUK ANTREAN',
+          'Data absensi sudah diamankan di tablet. Konfirmasi Google Spreadsheet sedang berjalan di latar belakang.',
           'success'
         );
         playAttendanceSound('queued');
+
       } catch (error) {
         const failureText = error.message || String(error);
-        showMessage('SCAN BELUM DAPAT DIPROSES\n' + failureText, 'error');
+        showMessage('SCAN BELUM DAPAT DIPROSES\\n' + failureText, 'error');
         showAttendanceNotification('SCAN BELUM DIPROSES', failureText, 'error');
         playAttendanceSound('failed');
       } finally {
         isProcessing = false;
-        if (googleIdToken && (!scanner || !scanner.isScanning) && !photoCameraBusy && !isCapturingPhoto) {
+        if (googleIdToken && (!scanner || !scanner.isScanning) &&
+            !photoCameraBusy && !isCapturingPhoto) {
           resetScanner();
         }
       }
