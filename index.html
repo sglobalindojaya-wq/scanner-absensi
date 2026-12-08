@@ -452,6 +452,11 @@
                 onclick="uploadOnePendingPhoto()">
           UNGGAH 1 FOTO
         </button>
+        <button type="button" id="stopAllPhotoUploadsButton" class="queue-retry"
+                style="margin-top:8px;width:auto;background:#b91c1c;"
+                onclick="stopAllPhotoUploads()">
+          HENTIKAN SEMUA UPLOAD
+        </button>
         <button type="button" id="clearPhotoButton" class="queue-retry"
                 style="margin-top:10px;width:auto;"
                 onclick="clearPhotoHistoryManually()">
@@ -1043,9 +1048,14 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
       );
 
       uploadElements = submitPhotoInBackground(imageData, requestId, token);
+      activePhotoUploadElements = uploadElements;
 
       for (let check = 0; check < 12; check++) {
         await new Promise(resolve => setTimeout(resolve, 3000));
+
+        if (photoUploadsStopped) {
+          throw new Error('Upload dihentikan oleh admin. Foto tetap disimpan di tablet.');
+        }
 
         if (!navigator.onLine) {
           throw new Error('Koneksi internet terputus. Foto tetap tersimpan di tablet.');
@@ -1093,8 +1103,11 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
       lastError = error;
     } finally {
       if (uploadElements) {
-        uploadElements.form.remove();
-        uploadElements.iframe.remove();
+        try { uploadElements.form.remove(); } catch (e) {}
+        try { uploadElements.iframe.remove(); } catch (e) {}
+      }
+      if (activePhotoUploadElements === uploadElements) {
+        activePhotoUploadElements = null;
       }
     }
 
@@ -1154,6 +1167,14 @@ function startBackgroundPhotoUpload(imageData, requestId, token) {
 
 async function uploadOnePendingPhoto() {
   const button = document.getElementById('uploadOnePhotoButton');
+  if (photoUploadsStopped) {
+    showAttendanceNotification(
+      'UPLOAD DIHENTIKAN',
+      'Muat ulang halaman hanya jika kamu memang ingin mengaktifkan pengujian lagi.',
+      'warning'
+    );
+    return;
+  }
   if (photoUploadQueueRunning || (button && button.disabled)) return;
 
   photoUploadQueueRunning = true;
@@ -1612,6 +1633,44 @@ async function uploadOnePendingPhoto() {
     let isPhotoCaptureRunning = false;
     let photoCameraBusy = false;
     const activePhotoUploads = new Set();
+    let photoUploadsStopped = false;
+    let activePhotoUploadElements = null;
+
+    function stopAllPhotoUploads() {
+      photoUploadsStopped = true;
+
+      // Hentikan proses polling di browser dan lepaskan form/iframe lokal.
+      // Request yang sudah diterima server mungkin tetap selesai diproses.
+      if (activePhotoUploadElements) {
+        try { activePhotoUploadElements.form.remove(); } catch (e) {}
+        try { activePhotoUploadElements.iframe.remove(); } catch (e) {}
+        activePhotoUploadElements = null;
+      }
+
+      const uploadButton = document.getElementById('uploadOnePhotoButton');
+      if (uploadButton) {
+        uploadButton.disabled = true;
+        uploadButton.textContent = 'UPLOAD DIHENTIKAN';
+      }
+
+      const stopButton = document.getElementById('stopAllPhotoUploadsButton');
+      if (stopButton) {
+        stopButton.disabled = true;
+        stopButton.textContent = 'SEMUA UPLOAD DIHENTIKAN';
+      }
+
+      if (photoUploadQueue && photoUploadQueue.clear) {
+        // Hanya mengosongkan antrean kerja di memori, bukan menghapus foto IndexedDB.
+        photoUploadQueue.clear();
+      }
+
+      showAttendanceNotification(
+        'UPLOAD DIHENTIKAN',
+        'Pengiriman berikutnya dihentikan. Foto yang tersimpan di tablet tetap aman.',
+        'warning'
+      );
+      updateQueueSummary();
+    }
 
     // =====================================
     // FACE RECOGNITION — FOTO MASUK ROOMCHAT DULU
