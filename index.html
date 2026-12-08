@@ -297,17 +297,33 @@
     }
 
     .chat-message .upload-state {
-      font-size: 12px;
-      color: #475569;
-      margin-top: 7px;
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      gap: 6px;
+      width: fit-content;
+      max-width: 100%;
+      margin-top: 7px;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #475569;
+      font-size: 10px;
+      line-height: 1.35;
+      font-weight: 700;
+      overflow-wrap: anywhere;
     }
-
-    .chat-message .upload-state.done { color: #087443; }
-    .chat-message .upload-state.verified { color:#166534; font-weight:700; }
-    .chat-message .upload-state.failed { color: #b91c1c; }
+    .chat-message .upload-state.sending {
+      background: #dbeafe;
+      color: #1d4ed8;
+    }
+    .chat-message .upload-state.done {
+      background: #dcfce7;
+      color: #087443;
+    }
+    .chat-message .upload-state.verified { background:#dcfce7; color:#166534; font-weight:700; }
+    .chat-message .upload-state.failed {
+      background: #fee2e2;
+      color: #b91c1c;
+    }
     .chat-message .photo-retry {
       display: block;
       width: auto;
@@ -447,16 +463,6 @@
           <div class="photo-count"><strong id="photoCountSuccess">0</strong><span>BERHASIL</span></div>
           <div class="photo-count"><strong id="photoCountFailed">0</strong><span>GAGAL</span></div>
         </div>
-        <button type="button" id="uploadOnePhotoButton" class="queue-retry"
-                style="margin-top:8px;width:auto;background:#0f766e;"
-                onclick="uploadOnePendingPhoto()">
-          UNGGAH 1 FOTO
-        </button>
-        <button type="button" id="stopAllPhotoUploadsButton" class="queue-retry"
-                style="margin-top:8px;width:auto;background:#b91c1c;"
-                onclick="stopAllPhotoUploads()">
-          HENTIKAN SEMUA UPLOAD
-        </button>
         <button type="button" id="clearPhotoButton" class="queue-retry"
                 style="margin-top:10px;width:auto;"
                 onclick="clearPhotoHistoryManually()">
@@ -901,7 +907,7 @@ function addPhotoQueueItem(response) {
   const state = document.createElement('div');
   state.className = 'upload-state';
   state.id = 'photo-state-' + response.requestId;
-  state.textContent = 'Menunggu pengambilan foto...';
+  state.textContent = 'MENUNGGU';
 
   item.appendChild(name);
   item.appendChild(meta);
@@ -1044,8 +1050,8 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
     try {
       updatePhotoState(
         requestId,
-        'MENGUJI UPLOAD 1 FOTO ke Google Drive...',
-        ''
+        'DIPROSES · Mengunggah foto ke Google Drive...',
+        'sending'
       );
 
       uploadElements = submitPhotoInBackground(imageData, requestId, token);
@@ -1053,10 +1059,6 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
 
       for (let check = 0; check < 12; check++) {
         await new Promise(resolve => setTimeout(resolve, 3000));
-
-        if (photoUploadsStopped) {
-          throw new Error('Upload dihentikan oleh admin. Foto tetap disimpan di tablet.');
-        }
 
         if (!navigator.onLine) {
           throw new Error('Koneksi internet terputus. Foto tetap tersimpan di tablet.');
@@ -1079,7 +1081,7 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
           task.imageData = '';
           task.lastError = '';
           await savePhotoTask(task);
-          updatePhotoState(requestId, '✓ Foto berhasil tersimpan di Google Drive.', 'done');
+          updatePhotoState(requestId, '✓ TERSIMPAN · Foto berhasil di Google Drive', 'done');
 
           const successCard = document.getElementById('photo-' + requestId);
           const button = successCard && successCard.querySelector('.photo-retry');
@@ -1126,7 +1128,7 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
     const errorMessage = latestTask && latestTask.lastError
       ? latestTask.lastError
       : 'Periksa koneksi dan folder Google Drive.';
-    updatePhotoState(requestId, '✕ Upload gagal: ' + errorMessage, 'failed');
+    updatePhotoState(requestId, '✕ GAGAL · ' + errorMessage, 'failed');
     addPhotoRetryButton(requestId, 'upload');
 
   } catch (error) {
@@ -1140,7 +1142,7 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
 
     updatePhotoState(
       requestId,
-      '✕ Upload gagal: ' + (error.message || 'Periksa koneksi internet.'),
+      '✕ GAGAL · ' + (error.message || 'Periksa koneksi internet.'),
       'failed'
     );
     addPhotoRetryButton(requestId, 'upload');
@@ -1149,88 +1151,18 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
   }
 }
 
-// MODE UJI: semua upload otomatis dihentikan.
-// Foto hanya dimasukkan ke daftar lokal; tidak ada POST ke server
-// sampai admin menekan tombol "UNGGAH 1 FOTO".
-const photoUploadQueue = new Map();
-let photoUploadQueueRunning = false;
-
+// Upload foto berjalan otomatis di latar belakang setelah absensi
+// dikonfirmasi server. Proses ini tidak menahan scanner QR.
 function startBackgroundPhotoUpload(imageData, requestId, token) {
   if (!imageData || !requestId || !token) return;
-  if (activePhotoUploads.has(requestId) || photoUploadQueue.has(requestId)) return;
-  photoUploadQueue.set(requestId, { imageData, requestId, token });
-  updatePhotoState(
-    requestId,
-    'MENUNGGU UJI UPLOAD MANUAL. Belum dikirim ke server.',
-    ''
-  );
-}
-
-async function uploadOnePendingPhoto() {
-  const button = document.getElementById('uploadOnePhotoButton');
-  if (photoUploadsStopped) {
-    showAttendanceNotification(
-      'UPLOAD DIHENTIKAN',
-      'Muat ulang halaman hanya jika kamu memang ingin mengaktifkan pengujian lagi.',
-      'warning'
-    );
+  if (activePhotoUploads.has(requestId)) return;
+  if (!navigator.onLine) {
+    updatePhotoState(requestId, 'MENUNGGU · Koneksi internet tersedia', '');
     return;
   }
-  if (photoUploadQueueRunning || (button && button.disabled)) return;
-
-  photoUploadQueueRunning = true;
-  if (button) {
-    button.disabled = true;
-    button.textContent = 'SEDANG MENGUJI 1 FOTO...';
-  }
-
-  try {
-    const tasks = await getPhotoTasks();
-    const next = tasks.find(task =>
-      task.status !== 'DONE' &&
-      task.imageData &&
-      task.serverReady &&
-      task.requestId &&
-      task.token
-    );
-
-    if (!next) {
-      const waitingForServer = tasks.some(task =>
-        task.status !== 'DONE' && task.imageData && !task.serverReady
-      );
-      showAttendanceNotification(
-        'TIDAK ADA FOTO SIAP UPLOAD',
-        waitingForServer
-          ? 'Ada foto yang belum mendapat konfirmasi absensi dari server.'
-          : 'Tidak ditemukan foto tersimpan yang perlu diuji.',
-        'error'
-      );
-      return;
-    }
-
-    photoUploadQueue.delete(next.requestId);
-    await runPhotoUpload(
-      next.imageData,
-      next.requestId,
-      next.token,
-      1
-    );
-  } catch (error) {
-    showAttendanceNotification(
-      'GAGAL MEMULAI UPLOAD',
-      error.message || String(error),
-      'error'
-    );
-  } finally {
-    photoUploadQueueRunning = false;
-    if (button) {
-      button.disabled = false;
-      button.textContent = 'UNGGAH 1 FOTO';
-    }
-    updateQueueSummary();
-  }
+  updatePhotoState(requestId, 'DIPROSES · Mengunggah foto...', 'sending');
+  runPhotoUpload(imageData, requestId, token, 1);
 }
-
 
 // TAMPILAN STATUS
     // =====================================
@@ -1634,44 +1566,9 @@ async function uploadOnePendingPhoto() {
     let isPhotoCaptureRunning = false;
     let photoCameraBusy = false;
     const activePhotoUploads = new Set();
-    let photoUploadsStopped = false;
     let activePhotoUploadElements = null;
 
-    function stopAllPhotoUploads() {
-      photoUploadsStopped = true;
 
-      // Hentikan proses polling di browser dan lepaskan form/iframe lokal.
-      // Request yang sudah diterima server mungkin tetap selesai diproses.
-      if (activePhotoUploadElements) {
-        try { activePhotoUploadElements.form.remove(); } catch (e) {}
-        try { activePhotoUploadElements.iframe.remove(); } catch (e) {}
-        activePhotoUploadElements = null;
-      }
-
-      const uploadButton = document.getElementById('uploadOnePhotoButton');
-      if (uploadButton) {
-        uploadButton.disabled = true;
-        uploadButton.textContent = 'UPLOAD DIHENTIKAN';
-      }
-
-      const stopButton = document.getElementById('stopAllPhotoUploadsButton');
-      if (stopButton) {
-        stopButton.disabled = true;
-        stopButton.textContent = 'SEMUA UPLOAD DIHENTIKAN';
-      }
-
-      if (photoUploadQueue && photoUploadQueue.clear) {
-        // Hanya mengosongkan antrean kerja di memori, bukan menghapus foto IndexedDB.
-        photoUploadQueue.clear();
-      }
-
-      showAttendanceNotification(
-        'UPLOAD DIHENTIKAN',
-        'Pengiriman berikutnya dihentikan. Foto yang tersimpan di tablet tetap aman.',
-        'warning'
-      );
-      updateQueueSummary();
-    }
 
     // =====================================
     // FACE RECOGNITION — FOTO MASUK ROOMCHAT DULU
@@ -1719,7 +1616,7 @@ async function uploadOnePendingPhoto() {
       } else if (task.imageData) {
         showPhotoPreview(queueItem, task.imageData);
         updatePhotoState(requestId,
-          task.serverReady ? 'Foto tersimpan di tablet. Menunggu upload...' : 'Foto tersimpan di tablet. Menunggu konfirmasi absensi...',
+          task.serverReady ? 'MENUNGGU · Foto siap diunggah' : 'MENUNGGU · Konfirmasi absensi',
           '');
         if (task.serverReady) startBackgroundPhotoUpload(task.imageData, requestId, task.token);
       }
@@ -1773,7 +1670,7 @@ async function uploadOnePendingPhoto() {
           photoCameraBusy = true;
           try {
             if (scanner && scanner.isScanning) await scanner.stop();
-            updatePhotoState(requestId, 'Mengambil foto dokumentasi...', '');
+            updatePhotoState(requestId, 'DIPROSES · Mengambil foto dokumentasi...', 'sending');
             const imageData = await captureAttendancePhoto();
             const saved = (await getPhotoTasks()).find(x => x.requestId === requestId) || {};
             saved.requestId = requestId;
@@ -1784,7 +1681,7 @@ async function uploadOnePendingPhoto() {
             await savePhotoTask(saved);
             showPhotoPreview(task.queueItem, imageData);
             updatePhotoState(requestId,
-              'Foto tersimpan di roomchat · menunggu upload ke server.', '');
+              'MENUNGGU · Foto siap, menunggu konfirmasi server', '');
             if (saved.serverReady) startBackgroundPhotoUpload(imageData, requestId, saved.token);
           } catch (photoError) {
             const saved = (await getPhotoTasks()).find(x => x.requestId === requestId) || {
@@ -1794,7 +1691,7 @@ async function uploadOnePendingPhoto() {
             saved.lastError = photoError.message || String(photoError);
             await savePhotoTask(saved);
             updatePhotoState(requestId,
-              '✕ Foto gagal diambil: ' + saved.lastError + ' — tekan Coba foto lagi.',
+              '✕ GAGAL · Foto tidak berhasil diambil: ' + saved.lastError,
               'failed');
             addPhotoRetryButton(requestId, 'capture');
             console.error('ERROR AMBIL FOTO:', photoError);
@@ -1841,7 +1738,7 @@ async function uploadOnePendingPhoto() {
         task.status = 'PHOTO_SAVED';
         task.lastError = '';
         await savePhotoTask(task);
-        updatePhotoState(requestId, 'Mencoba mengunggah foto kembali...', '');
+        updatePhotoState(requestId, 'DIPROSES · Mencoba upload kembali...', 'sending');
         startBackgroundPhotoUpload(task.imageData, requestId, task.token);
       }
     }
@@ -1860,21 +1757,21 @@ async function uploadOnePendingPhoto() {
           updatePhotoCardIdentity(task);
 
           if (task.status === 'DONE') {
-            updatePhotoState(task.requestId, '✓ Foto berhasil tersimpan di Google Drive.', 'done');
+            updatePhotoState(task.requestId, '✓ TERSIMPAN · Foto berhasil di Google Drive', 'done');
             continue;
           }
           if (task.status === 'FAILED' && task.serverReady) {
-            updatePhotoState(task.requestId, '✕ ' + (task.lastError || 'Upload foto belum berhasil.'), 'failed');
-            addPhotoRetryButton(task.requestId, 'upload');
+            updatePhotoState(task.requestId, '✕ GAGAL · ' + (task.lastError || 'Upload foto belum berhasil.'), 'failed');
+            addPhotoRetryButton(task.requestId, task.imageData ? 'upload' : 'capture');
             continue;
           }
           if (task.serverReady && task.imageData) {
-            updatePhotoState(task.requestId, 'Foto tersimpan di tablet. Melanjutkan upload...', '');
+            updatePhotoState(task.requestId, 'DIPROSES · Melanjutkan upload foto...', 'sending');
             startBackgroundPhotoUpload(task.imageData, task.requestId, task.token);
             continue;
           }
           if (task.imageData && googleIdToken) {
-            updatePhotoState(task.requestId, 'Foto tersimpan di tablet · melanjutkan upload...', '');
+            updatePhotoState(task.requestId, 'DIPROSES · Melanjutkan upload foto...', 'sending');
             if (task.serverReady) startBackgroundPhotoUpload(task.imageData, task.requestId, task.token);
             continue;
           }
@@ -1883,7 +1780,7 @@ async function uploadOnePendingPhoto() {
             photoCaptureTasks.push({ requestId: task.requestId, response: task,
               item: { token: task.token }, queueItem: card });
           } else {
-            updatePhotoState(task.requestId, 'Menunggu login untuk mengambil foto...', '');
+            updatePhotoState(task.requestId, 'MENUNGGU · Login untuk mengambil foto', '');
           }
         }
         if (googleIdToken) processPhotoCaptureQueue();
@@ -1997,8 +1894,7 @@ async function uploadOnePendingPhoto() {
       }
     }
 
-    // MODE UJI: tidak ada retry upload otomatis berkala.
-    // Upload hanya berjalan saat tombol UNGGAH 1 FOTO ditekan.
+    // Foto yang belum selesai akan dilanjutkan otomatis saat koneksi kembali.
 
     // =====================================
     // RESET SCANNER
