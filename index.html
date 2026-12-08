@@ -164,7 +164,7 @@
     .scanner-panel #reader { max-width: 520px; }
     .scanner-panel #status { text-align: center; }
 
-    #faceCamera {
+    #photoCamera {
       position: fixed !important; left: -10000px !important; top: 0 !important;
       width: 320px !important; height: 240px !important; opacity: 0 !important;
       pointer-events: none !important;
@@ -281,6 +281,7 @@
     }
 
     .chat-message .upload-state.done { color: #087443; }
+    .chat-message .upload-state.verified { color:#166534; font-weight:700; }
     .chat-message .upload-state.failed { color: #b91c1c; }
     .chat-message .photo-retry {
       display: block;
@@ -382,13 +383,23 @@
       <h3>SCANNER QR ABSENSI</h3>
       <div id="reader"></div>
 
-      <video id="faceCamera" autoplay playsinline muted
+      <video id="photoCamera" autoplay playsinline muted
              style="display:none;"></video>
-      <canvas id="faceCanvas" style="display:none;"></canvas>
+      <canvas id="photoCanvas" style="display:none;"></canvas>
 
       <div id="status" class="loading">
         Menunggu login Google.
       </div>
+
+      <div style="display:flex;gap:7px;justify-content:center;align-items:center;flex-wrap:wrap;margin:8px 0 12px;">
+        <label for="photoCameraChoice" style="font-size:12px;font-weight:700;color:#334155;">KAMERA FOTO:</label>
+        <select id="photoCameraChoice" style="width:auto;min-width:125px;padding:8px;border:1px solid #cbd5e1;border-radius:8px;">
+          <option value="user" selected>DEPAN</option>
+          <option value="environment">BELAKANG</option>
+        </select>
+        <button type="button" id="flashToggle" class="sound-control" style="margin:0;min-width:125px;" onclick="toggleCameraFlash()">⚡ FLASH: MATI</button>
+      </div>
+      <small id="flashInfo" style="display:block;color:#64748b;font-size:10px;margin-bottom:8px;">Flash belakang memakai LED jika didukung. Kamera depan memakai bantuan cahaya layar.</small>
 
       <button type="button" id="soundToggle" class="sound-control" onclick="toggleAttendanceSound()">🔊 SUARA: AKTIF</button>
 
@@ -402,18 +413,11 @@
       <div class="chat-header">
         <strong>PROSES FOTO ABSENSI</strong>
         <small>Pengiriman foto berjalan di latar belakang</small>
-        <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px;">
-          <button type="button" id="retryAllPhotosButton" class="queue-retry"
-                  style="margin:0;width:auto;"
-                  onclick="retryAllFailedPhotoUploads()">
-            UNGGAH FOTO LAGI
-          </button>
-          <button type="button" id="clearPhotoButton" class="queue-retry"
-                  style="margin:0;width:auto;background:#64748b;"
-                  onclick="clearPhotoHistoryManually()">
-            BERSIHKAN CACHE
-          </button>
-        </div>
+        <button type="button" id="clearPhotoButton" class="queue-retry"
+                style="margin-top:10px;width:auto;"
+                onclick="clearPhotoHistoryManually()">
+          BERSIHKAN FOTO
+        </button>
       </div>
       <div id="photoQueue">
         <div class="queue-empty" id="queueEmpty">
@@ -433,10 +437,10 @@
     // =====================================
 
     const SCRIPT_URL =
-      'https://script.google.com/macros/s/AKfycbwKIttS9WQCFtWBCWtZGGMgtkwik9RXAL360gGSGceaFlc3OpS_VvD4rMs7ay-Jjh4L/exec';
+      'https://script.google.com/macros/s/AKfycbxVr98Ai7f4OCV80ruAwOs5B7j2EAoTmAGogdfjh5DSkE52qkF75Aom6-_fZ8esLAwB/exec';
     
     const GOOGLE_CLIENT_ID =
-      '373449956803-0d4oljbn26l1esnfkm427k0dj8t4hcq3.apps.googleusercontent.com';
+      '192495345084-ef6pe51qtnc1jbkibf2ktgsu3g0di5eu.apps.googleusercontent.com';
     
     const OFFICIAL_EMAIL = 'sglobalindojaya@gmail.com';
 
@@ -521,16 +525,82 @@
     const startButton = document.getElementById('startButton');
     const accountInfo = document.getElementById('accountInfo');
 
-    const faceCamera = document.getElementById('faceCamera');
-    const faceCanvas = document.getElementById('faceCanvas');
+    const photoCamera = document.getElementById('photoCamera');
+    const photoCanvas = document.getElementById('photoCanvas');
 
     let scanner = null;
     let isProcessing = false;
     let lastScanTime = 0;
     let googleIdToken = '';
     
-    let faceStream = null;
-    let isCapturingFace = false;
+    let photoStream = null;
+    let isCapturingPhoto = false;
+    let cameraFlashEnabled = false;
+    let screenFlashTimer = null;
+
+    async function setTrackTorch(stream, enabled) {
+      const track = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+      if (!track) return false;
+      try {
+        const caps = track.getCapabilities ? track.getCapabilities() : {};
+        if (!caps.torch) return false;
+        await track.applyConstraints({ advanced: [{ torch: !!enabled }] });
+        return true;
+      } catch (err) {
+        console.warn('Torch tidak didukung:', err);
+        return false;
+      }
+    }
+
+    async function toggleCameraFlash() {
+      const next = !cameraFlashEnabled;
+      const button = document.getElementById('flashToggle');
+      const choice = document.getElementById('photoCameraChoice');
+      let applied = false;
+
+      // Saat scanner QR aktif, flash mengendalikan LED kamera belakang scanner.
+      if (scanner && scanner.isScanning) {
+        try {
+          if (typeof scanner.applyVideoConstraints === 'function') {
+            await scanner.applyVideoConstraints({ advanced: [{ torch: next }] });
+            applied = true;
+          }
+        } catch (err) {
+          console.warn('Flash scanner tidak tersedia:', err);
+        }
+      }
+
+      // Jika kamera foto sedang terbuka, coba kendalikan LED kamera yang dipilih.
+      if (photoStream) applied = (await setTrackTorch(photoStream, next)) || applied;
+
+      cameraFlashEnabled = next;
+      button.textContent = next ? '⚡ FLASH: AKTIF' : '⚡ FLASH: MATI';
+      button.classList.toggle('off', !next);
+
+      const frontSelected = choice && choice.value === 'user';
+      const info = document.getElementById('flashInfo');
+      if (next && frontSelected) {
+        info.textContent = 'Kamera depan biasanya tidak memiliki LED flash; cahaya layar akan digunakan saat foto diambil.';
+      } else if (next && !applied) {
+        info.textContent = 'Perangkat/browser tidak menyediakan kontrol LED flash untuk kamera ini.';
+      } else {
+        info.textContent = 'Flash belakang memakai LED jika didukung. Kamera depan memakai bantuan cahaya layar.';
+      }
+    }
+
+    function showScreenFlash() {
+      // Simulasi flash depan: layar putih sesaat menerangi area foto.
+      let overlay = document.getElementById('screenFlashOverlay');
+      if (!overlay) {
+        overlay = document.createElement('div');
+        overlay.id = 'screenFlashOverlay';
+        overlay.style.cssText = 'position:fixed;inset:0;background:#fff;opacity:0;z-index:99999;pointer-events:none;transition:opacity .08s;';
+        document.body.appendChild(overlay);
+      }
+      overlay.style.opacity = '1';
+      clearTimeout(screenFlashTimer);
+      screenFlashTimer = setTimeout(() => { overlay.style.opacity = '0'; }, 350);
+    }
 
     
 // =====================================
@@ -577,8 +647,8 @@ async function resetCompletedPhotoHistory() {
   updateQueueSummary();
 }
 
-// Bersihkan hanya cache foto yang sudah sukses tersimpan.
-// Antrean absensi, foto gagal, dan foto yang belum terunggah tidak boleh dihapus.
+// Tombol manual untuk membersihkan foto yang sudah selesai/gagal.
+// Foto yang sedang diambil atau sedang diunggah tidak dihapus.
 async function clearPhotoHistoryManually() {
   const button = document.getElementById('clearPhotoButton');
   if (button) button.disabled = true;
@@ -592,15 +662,14 @@ async function clearPhotoHistoryManually() {
       const isActive =
         task.status === 'CAPTURING' ||
         activePhotoUploads.has(task.requestId);
-      const isSafeToClean = task.status === 'DONE' && !task.imageData;
 
-      if (isActive || !isSafeToClean) {
+      if (isActive) {
         keptActive++;
         continue;
       }
 
-      // Hanya hapus metadata lokal foto yang sudah dipastikan tersimpan di Drive.
-      // Foto gagal/belum upload dan seluruh antrean absensi tetap dipertahankan.
+      // Hapus hanya salinan lokal/riwayat pada tablet.
+      // File yang sudah tersimpan di Google Drive tidak disentuh.
       await deletePhotoTask(task.requestId);
       const card = document.getElementById('photo-' + task.requestId);
       if (card) card.remove();
@@ -613,7 +682,7 @@ async function clearPhotoHistoryManually() {
     showAttendanceNotification(
       'FOTO DIBERSIHKAN',
       cleaned + ' riwayat foto dihapus dari tablet.' +
-        (keptActive ? ' ' + keptActive + ' foto yang belum selesai atau masih perlu diunggah tetap dipertahankan.' : '') +
+        (keptActive ? ' ' + keptActive + ' foto yang masih diproses dipertahankan.' : '') +
         ' File di Google Drive tidak dihapus.',
       'success'
     );
@@ -628,75 +697,18 @@ async function clearPhotoHistoryManually() {
   }
 }
 
-// Tombol global untuk mengunggah ulang semua foto yang masih tersimpan di tablet.
-// Catatan absensi tidak dibuat ulang; upload memakai requestId yang sama.
-async function retryAllFailedPhotoUploads() {
-  const button = document.getElementById('retryAllPhotosButton');
-  if (button) { button.disabled = true; button.textContent = 'MEMERIKSA FOTO...'; }
-
-  try {
-    if (!navigator.onLine) {
-      throw new Error('Tablet belum terhubung ke internet. Sambungkan Wi-Fi lalu coba lagi.');
-    }
-
-    const tasks = await getPhotoTasks();
-    const retryable = tasks.filter(task =>
-      task.serverReady &&
-      task.imageData &&
-      task.status !== 'DONE' &&
-      !activePhotoUploads.has(task.requestId)
-    );
-
-    if (!retryable.length) {
-      showAttendanceNotification(
-        'TIDAK ADA FOTO UNTUK DIUNGGAH',
-        'Tidak ditemukan foto gagal/tertahan yang masih tersimpan di tablet.',
-        'success'
-      );
-      return;
-    }
-
-    retryable.forEach(task => {
-      task.status = 'PHOTO_SAVED';
-      task.lastError = '';
-      savePhotoTask(task).then(() => {
-        const card = document.getElementById('photo-' + task.requestId);
-        if (!card) addPhotoQueueItem(task);
-        updatePhotoState(task.requestId, 'Mencoba mengunggah foto kembali...', '');
-        startBackgroundPhotoUpload(task.imageData, task.requestId, task.token);
-      }).catch(error => {
-        console.error('Gagal menyiapkan upload ulang foto:', task.requestId, error);
-      });
-    });
-
-    showAttendanceNotification(
-      'UPLOAD FOTO DIMULAI',
-      retryable.length + ' foto dicoba unggah ulang. Proses berjalan di latar belakang.',
-      'success'
-    );
-  } catch (error) {
-    showAttendanceNotification(
-      'UPLOAD ULANG BELUM BISA',
-      error.message || String(error),
-      'error'
-    );
-  } finally {
-    if (button) { button.disabled = false; button.textContent = 'UNGGAH FOTO LAGI'; }
-  }
-}
-
 function initializePhotoHistoryReset() {
   // Pemeriksaan berdasarkan waktu sukses masing-masing foto.
   resetCompletedPhotoHistory();
   setInterval(resetCompletedPhotoHistory, 60 * 1000);
 }
 
-async function captureFacePhoto() {
-  if (isCapturingFace) {
+async function captureAttendancePhoto() {
+  if (isCapturingPhoto) {
     throw new Error('Kamera sedang mengambil foto.');
   }
 
-  isCapturingFace = true;
+  isCapturingPhoto = true;
 
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -705,19 +717,54 @@ async function captureFacePhoto() {
 
     showMessage('MEMBUKA KAMERA DEPAN...', 'loading');
 
-    faceStream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: 'user' },
-        width: { ideal: 320 },
-        height: { ideal: 240 }
-      },
-      audio: false
-    });
+    const cameraChoice = document.getElementById('photoCameraChoice');
+    const selectedFacingMode = cameraChoice ? cameraChoice.value : 'user';
 
-    faceCamera.srcObject = faceStream;
-    faceCamera.style.display = 'block';
+    // Paksa kamera sesuai pilihan. Jangan diam-diam berpindah ke kamera belakang.
+    const videoBase = {
+      width: { ideal: 640 },
+      height: { ideal: 480 }
+    };
 
-    await faceCamera.play();
+    try {
+      photoStream = await navigator.mediaDevices.getUserMedia({
+        video: { ...videoBase, facingMode: { exact: selectedFacingMode } },
+        audio: false
+      });
+    } catch (firstCameraError) {
+      // Beberapa browser Android lebih konsisten jika memakai deviceId.
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cameras = devices.filter(device => device.kind === 'videoinput');
+      const labelPatterns = selectedFacingMode === 'user'
+        ? /(front|user|facial|depan|前置)/i
+        : /(back|rear|environment|belakang|后置)/i;
+      const matchingCamera = cameras.find(device => labelPatterns.test(device.label || ''));
+
+      if (!matchingCamera || !matchingCamera.deviceId) {
+        throw new Error(
+          selectedFacingMode === 'user'
+            ? 'Kamera depan tidak dapat dipilih oleh browser. Izinkan akses kamera lalu coba lagi.'
+            : 'Kamera belakang tidak dapat dipilih oleh browser. Izinkan akses kamera lalu coba lagi.'
+        );
+      }
+
+      photoStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          ...videoBase,
+          deviceId: { exact: matchingCamera.deviceId }
+        },
+        audio: false
+      });
+    }
+
+    if (cameraFlashEnabled && selectedFacingMode === 'environment') {
+      await setTrackTorch(photoStream, true);
+    }
+
+    photoCamera.srcObject = photoStream;
+    photoCamera.style.display = 'block';
+
+    await photoCamera.play();
 
     // Tunggu sampai kamera menghasilkan gambar.
     await new Promise((resolve, reject) => {
@@ -725,9 +772,9 @@ async function captureFacePhoto() {
 
       function checkCamera() {
         if (
-          faceCamera.readyState >= 2 &&
-          faceCamera.videoWidth > 0 &&
-          faceCamera.videoHeight > 0
+          photoCamera.readyState >= 2 &&
+          photoCamera.videoWidth > 0 &&
+          photoCamera.videoHeight > 0
         ) {
           resolve();
           return;
@@ -751,22 +798,27 @@ async function captureFacePhoto() {
       requestAnimationFrame(() => requestAnimationFrame(resolve))
     ));
 
-    showMessage('MENGAMBIL FOTO WAJAH...', 'loading');
+    if (cameraFlashEnabled && selectedFacingMode === 'user') {
+      showScreenFlash();
+      await new Promise(resolve => setTimeout(resolve, 180));
+    }
 
-    const context = faceCanvas.getContext('2d');
+    showMessage('MENGAMBIL FOTO DOKUMENTASI...', 'loading');
 
-    faceCanvas.width = faceCamera.videoWidth;
-    faceCanvas.height = faceCamera.videoHeight;
+    const context = photoCanvas.getContext('2d');
+
+    photoCanvas.width = photoCamera.videoWidth;
+    photoCanvas.height = photoCamera.videoHeight;
 
     context.drawImage(
-      faceCamera,
+      photoCamera,
       0,
       0,
-      faceCanvas.width,
-      faceCanvas.height
+      photoCanvas.width,
+      photoCanvas.height
     );
 
-    const imageData = faceCanvas.toDataURL('image/jpeg', 0.4);
+    const imageData = photoCanvas.toDataURL('image/jpeg', 0.4);
 
     if (!imageData || imageData.length < 1000) {
       throw new Error('Foto gagal dibuat.');
@@ -775,14 +827,14 @@ async function captureFacePhoto() {
     return imageData;
 
   } finally {
-    if (faceStream) {
-      faceStream.getTracks().forEach(track => track.stop());
-      faceStream = null;
+    if (photoStream) {
+      photoStream.getTracks().forEach(track => track.stop());
+      photoStream = null;
     }
 
-    faceCamera.srcObject = null;
-    faceCamera.style.display = 'none';
-    isCapturingFace = false;
+    photoCamera.srcObject = null;
+    photoCamera.style.display = 'none';
+    isCapturingPhoto = false;
   }
 }
 function addPhotoQueueItem(response) {
@@ -950,9 +1002,6 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
 
         uploadElements = submitPhotoInBackground(imageData, requestId, token);
 
-        let lastStatusError = null;
-        let successfulStatusChecks = 0;
-
         for (let check = 0; check < 12; check++) {
           await new Promise(resolve => setTimeout(resolve, 3000));
 
@@ -963,11 +1012,7 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
           let result;
           try {
             result = await checkPhotoStatus(requestId, token);
-            successfulStatusChecks++;
-            lastStatusError = null;
           } catch (statusError) {
-            lastStatusError = statusError;
-            console.warn('STATUS FOTO TIDAK BISA DIPERIKSA:', requestId, statusError);
             continue;
           }
 
@@ -991,17 +1036,7 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
           }
         }
 
-        if (successfulStatusChecks === 0 && lastStatusError) {
-          throw new Error(
-            'Endpoint pemeriksaan status foto gagal: ' +
-            (lastStatusError.message || String(lastStatusError))
-          );
-        }
-
-        throw new Error(
-          'Server menerima pemeriksaan status, tetapi foto belum dikonfirmasi tersimpan. ' +
-          'Periksa tab LOG_UPLOAD_FOTO di Spreadsheet.'
-        );
+        throw new Error('Belum ada konfirmasi dari Google Drive.');
       } catch (error) {
         lastError = error;
       } finally {
@@ -1056,66 +1091,7 @@ async function runPhotoUpload(imageData, requestId, token, attempt) {
 }
 
 function startBackgroundPhotoUpload(imageData, requestId, token) {
-  if (!imageData || !requestId || !token) return;
-
-  // Hindari foto yang sama masuk antrean atau diproses dua kali.
-  if (
-    activePhotoUploads.has(requestId) ||
-    queuedPhotoUploadIds.has(requestId)
-  ) {
-    return;
-  }
-
-  photoUploadQueue.push({ imageData, requestId, token });
-  queuedPhotoUploadIds.add(requestId);
-
-  const waiting = photoUploadQueue.length - 1;
-  updatePhotoState(
-    requestId,
-    waiting > 0
-      ? 'Menunggu giliran upload (' + waiting + ' foto di depan)...'
-      : 'Menyiapkan upload foto...',
-    ''
-  );
-
-  processPhotoUploadQueue();
-}
-
-// Upload foto dijalankan SATU PER SATU agar Apps Script dan Google Drive
-// tidak menerima banyak permintaan upload secara bersamaan.
-async function processPhotoUploadQueue() {
-  if (isPhotoUploadQueueRunning) return;
-  isPhotoUploadQueueRunning = true;
-
-  try {
-    while (photoUploadQueue.length > 0) {
-      const item = photoUploadQueue.shift();
-
-      try {
-        if (!navigator.onLine) {
-          throw new Error('Koneksi internet terputus. Foto tetap tersimpan di tablet.');
-        }
-
-        await runPhotoUpload(
-          item.imageData,
-          item.requestId,
-          item.token,
-          1
-        );
-      } catch (error) {
-        console.error('ANTREAN UPLOAD FOTO:', item.requestId, error);
-      } finally {
-        queuedPhotoUploadIds.delete(item.requestId);
-      }
-    }
-  } finally {
-    isPhotoUploadQueueRunning = false;
-
-    // Menangani foto baru yang masuk tepat saat antrean selesai.
-    if (photoUploadQueue.length > 0) {
-      processPhotoUploadQueue();
-    }
-  }
+  runPhotoUpload(imageData, requestId, token, 1);
 }
 
 
@@ -1521,11 +1497,27 @@ async function processPhotoUploadQueue() {
     let isPhotoCaptureRunning = false;
     let photoCameraBusy = false;
     const activePhotoUploads = new Set();
-    const photoUploadQueue = [];
-    const queuedPhotoUploadIds = new Set();
-    let isPhotoUploadQueueRunning = false;
 
-    async function enqueuePhotoCapture(response, item) {
+    // =====================================
+    // FACE RECOGNITION — FOTO MASUK ROOMCHAT DULU
+    // Validasi berjalan di belakang setelah foto aman tersimpan di IndexedDB.
+    // =====================================
+    const FACE_MODEL_URL = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights';
+    const FACE_MATCH_THRESHOLD = 0.50; // Nilai awal; evaluasi dengan sampel karyawan nyata.
+    let faceModelsReady = false;
+
+    function updatePhotoCardIdentity(task) {
+      const card = document.getElementById('photo-' + task.requestId);
+      if (!card) return;
+      const name = card.querySelector('.employee-name');
+      const meta = card.querySelector('.message-meta');
+      if (name && task.name) name.textContent = task.name;
+      if (meta) meta.textContent = (task.activity || 'ABSENSI') + ' · ' +
+        new Date(task.createdAt || Date.now()).toLocaleTimeString('id-ID') +
+        ' · ' + new Date(task.createdAt || Date.now()).toLocaleDateString('id-ID');
+    }
+
+    async function enqueuePhotoCapture(response, item, preCapturedImageData) {
       if (!response || !response.requestId) return;
       const requestId = response.requestId;
       let task = (await getPhotoTasks()).find(x => x.requestId === requestId);
@@ -1538,12 +1530,13 @@ async function processPhotoUploadQueue() {
           activity: response.activity || item.activity || '-',
           time: response.time || '',
           date: response.date || '',
-          imageData: '',
+          imageData: preCapturedImageData || '',
           serverReady: false,
-          status: 'CAPTURING'
+          status: preCapturedImageData ? 'PHOTO_SAVED' : 'CAPTURING'
         };
         await savePhotoTask(task);
       }
+      if (preCapturedImageData && !task.imageData) { task.imageData = preCapturedImageData; task.status = 'PHOTO_SAVED'; await savePhotoTask(task); }
       let queueItem = document.getElementById('photo-' + requestId);
       if (!queueItem) queueItem = addPhotoQueueItem(task);
       if (!task.imageData && !photoCaptureTasks.some(x => x.requestId === requestId)) {
@@ -1605,8 +1598,8 @@ async function processPhotoUploadQueue() {
           photoCameraBusy = true;
           try {
             if (scanner && scanner.isScanning) await scanner.stop();
-            updatePhotoState(requestId, 'Mengambil foto wajah...', '');
-            const imageData = await captureFacePhoto();
+            updatePhotoState(requestId, 'Mengambil foto dokumentasi...', '');
+            const imageData = await captureAttendancePhoto();
             const saved = (await getPhotoTasks()).find(x => x.requestId === requestId) || {};
             saved.requestId = requestId;
             saved.token = task.item.token;
@@ -1616,9 +1609,7 @@ async function processPhotoUploadQueue() {
             await savePhotoTask(saved);
             showPhotoPreview(task.queueItem, imageData);
             updatePhotoState(requestId,
-              saved.serverReady ? 'Foto tersimpan di tablet. Mengunggah ke Google Drive...' :
-                'Foto aman tersimpan di tablet. Menunggu konfirmasi absensi...',
-              '');
+              'Foto tersimpan di roomchat · menunggu upload ke server.', '');
             if (saved.serverReady) startBackgroundPhotoUpload(imageData, requestId, saved.token);
           } catch (photoError) {
             const saved = (await getPhotoTasks()).find(x => x.requestId === requestId) || {
@@ -1691,18 +1682,29 @@ async function processPhotoUploadQueue() {
           const existingCard = document.getElementById('photo-' + task.requestId);
           const card = existingCard || addPhotoQueueItem(task);
           if (task.imageData) showPhotoPreview(card, task.imageData);
+          updatePhotoCardIdentity(task);
+
           if (task.status === 'DONE') {
             updatePhotoState(task.requestId, '✓ Foto berhasil tersimpan di Google Drive.', 'done');
-          } else if (task.status === 'FAILED') {
-            updatePhotoState(task.requestId, '✕ ' + (task.lastError || 'Foto belum berhasil diproses.'), 'failed');
-            addPhotoRetryButton(task.requestId, task.imageData ? 'upload' : 'capture');
-          } else if (task.imageData && task.serverReady) {
+            continue;
+          }
+          if (task.status === 'FAILED' && task.serverReady) {
+            updatePhotoState(task.requestId, '✕ ' + (task.lastError || 'Upload foto belum berhasil.'), 'failed');
+            addPhotoRetryButton(task.requestId, 'upload');
+            continue;
+          }
+          if (task.serverReady && task.imageData) {
             updatePhotoState(task.requestId, 'Foto tersimpan di tablet. Melanjutkan upload...', '');
             startBackgroundPhotoUpload(task.imageData, task.requestId, task.token);
-          } else if (task.imageData) {
-            updatePhotoState(task.requestId, 'Foto aman di tablet. Menunggu konfirmasi absensi...', '');
-          } else if (googleIdToken &&
-                     !photoCaptureTasks.some(x => x.requestId === task.requestId)) {
+            continue;
+          }
+          if (task.imageData && googleIdToken) {
+            updatePhotoState(task.requestId, 'Foto tersimpan di tablet · melanjutkan upload...', '');
+            if (task.serverReady) startBackgroundPhotoUpload(task.imageData, task.requestId, task.token);
+            continue;
+          }
+          if (!task.imageData && googleIdToken &&
+              !photoCaptureTasks.some(x => x.requestId === task.requestId)) {
             photoCaptureTasks.push({ requestId: task.requestId, response: task,
               item: { token: task.token }, queueItem: card });
           } else {
@@ -1829,7 +1831,7 @@ async function processPhotoUploadQueue() {
     async function resetScanner() {
       // Lepaskan kunci scan segera setelah kamera siap kembali.
       isProcessing = false;
-      if (!googleIdToken || photoCameraBusy || isCapturingFace) return;
+      if (!googleIdToken || photoCameraBusy || isCapturingPhoto) return;
 
       try {
         if (!scanner || !scanner.isScanning) {
@@ -1925,50 +1927,48 @@ async function processPhotoUploadQueue() {
       try {
         const existingPending = await getPendingAttendance();
         if (existingPending.some(item => item.token === token)) {
-          showAttendanceNotification('⌛ QR MASIH DALAM ANTREAN',
-            'QR ini sudah memiliki transaksi yang belum selesai. Jangan scan ulang.', 'error');
-          playAttendanceSound('failed');
-          showMessage('QR MASIH DALAM ANTREAN.\nPeriksa Room Chat untuk melihat statusnya.', 'error');
-          return;
+          throw new Error('QR ini masih memiliki absensi yang menunggu sinkronisasi.');
+        }
+        const existingPhotos = await getPhotoTasks();
+        const unresolved = existingPhotos.find(item =>
+          item.token === token &&
+          ['CAPTURING', 'PHOTO_SAVED', 'UPLOADING'].includes(item.status)
+        );
+        if (unresolved) {
+          throw new Error('QR ini masih memiliki proses foto yang belum selesai.');
         }
 
-        // Prioritas pertama: simpan transaksi di tablet.
-        // Setelah IndexedDB mengonfirmasi, scanner boleh menerima QR berikutnya.
-        const queueItem = {
-          requestId, token, createdAt: Date.now(), scannedAt: scannedAt || new Date().toISOString(),
-          status: 'PENDING', name: 'Menunggu konfirmasi server', activity: '-'
+        const task = {
+          requestId,
+          token,
+          createdAt: Date.now(),
+          scannedAt: scannedAt || new Date().toISOString(),
+          name: 'Memproses karyawan...',
+          activity: '-',
+          imageData: '',
+          serverReady: false,
+          status: 'CAPTURING',
         };
-        await savePendingAttendance(queueItem);
-        await enqueuePhotoCapture({ requestId, name:'Menunggu konfirmasi server',
-          activity:'-', time:'', date:'' }, queueItem);
-        saveAttendanceHistory({ requestId, name:'Menunggu konfirmasi server', activity:'-',
-          scannedAt:new Date().toLocaleTimeString('id-ID'), createdAt:queueItem.createdAt, status:'PENDING' });
-        renderAttendanceQueue();
-
-        showMessage('✓ ABSENSI MASUK ANTREAN\nSilakan scan karyawan berikutnya.', 'success');
-        showAttendanceNotification('✓ BERHASIL MASUK ANTREAN',
-          'Data sudah diamankan di tablet. Konfirmasi Google Spreadsheet sedang berjalan di latar belakang.', 'success');
+        await savePhotoTask(task);
+        const card = addPhotoQueueItem(task);
+        photoCaptureTasks.push({ requestId, response: task, item: { token }, queueItem: card });
+        processPhotoCaptureQueue();
+        showMessage('QR DITERIMA · FOTO MASUK ANTREAN\nScanner akan siap untuk karyawan berikutnya setelah foto diambil.', 'success');
+        showAttendanceNotification('QR DITERIMA', 'Foto dokumentasi sedang diambil dan diproses di latar belakang.', 'success');
         playAttendanceSound('queued');
-
-        // Lepaskan scanner segera; pengiriman server tidak ditunggu.
-        isProcessing = false;
-        await resetScanner();
-        syncPendingAttendanceQueue();
-
       } catch (error) {
         const failureText = error.message || String(error);
-        showMessage('GAGAL MEMASUKKAN KE ANTREAN\n' + failureText, 'error');
-        showAttendanceNotification('✕ GAGAL MASUK ANTREAN', failureText, 'error');
+        showMessage('SCAN BELUM DAPAT DIPROSES\n' + failureText, 'error');
+        showAttendanceNotification('SCAN BELUM DIPROSES', failureText, 'error');
         playAttendanceSound('failed');
-        console.error('ERROR ANTREAN ABSENSI:', error);
       } finally {
-        // Pastikan kunci scan dilepas meskipun penyimpanan lokal gagal.
         isProcessing = false;
-        if (googleIdToken && (!scanner || !scanner.isScanning)) resetScanner();
+        if (googleIdToken && (!scanner || !scanner.isScanning) && !photoCameraBusy && !isCapturingPhoto) {
+          resetScanner();
+        }
       }
     }
-
-        // =====================================
+    // =====================================
     // QR BERHASIL DIPINDAI
     // =====================================
 
@@ -1977,7 +1977,7 @@ async function processPhotoUploadQueue() {
       // Waktu dicatat tepat saat QR berhasil terbaca, bukan saat server menerima data.
       const scanTimestamp = new Date(now).toISOString();
 
-      if (isProcessing || photoCameraBusy || isCapturingFace || now - lastScanTime < 1200) return;
+      if (isProcessing || photoCameraBusy || isCapturingPhoto || now - lastScanTime < 1200) return;
 
       const token = extractToken(decodedText);
 
