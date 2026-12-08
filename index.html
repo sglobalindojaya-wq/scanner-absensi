@@ -1157,14 +1157,32 @@ const photoUploadQueue = new Map();
 let photoUploadQueueRunning = false;
 
 function startBackgroundPhotoUpload(imageData, requestId, token) {
-  if (!imageData || !requestId || !token) return;
+  if (!imageData || !requestId || !token || photoUploadsStopped) return;
   if (activePhotoUploads.has(requestId) || photoUploadQueue.has(requestId)) return;
   photoUploadQueue.set(requestId, { imageData, requestId, token });
-  updatePhotoState(
-    requestId,
-    'MENUNGGU UJI UPLOAD MANUAL. Belum dikirim ke server.',
-    ''
-  );
+  updatePhotoState(requestId, 'MENUNGGU GILIRAN UPLOAD OTOMATIS...', '');
+  processBackgroundPhotoUploadQueue();
+}
+
+// Upload foto berjalan sendiri secara berurutan di belakang layar.
+// Proses ini tidak menghentikan scanner; scanner hanya berhenti saat mengambil foto.
+async function processBackgroundPhotoUploadQueue() {
+  if (photoUploadQueueRunning || photoUploadsStopped) return;
+  photoUploadQueueRunning = true;
+  try {
+    while (photoUploadQueue.size && !photoUploadsStopped) {
+      const [requestId, task] = photoUploadQueue.entries().next().value;
+      photoUploadQueue.delete(requestId);
+      await runPhotoUpload(task.imageData, task.requestId, task.token, 1);
+    }
+  } finally {
+    photoUploadQueueRunning = false;
+    updateQueueSummary();
+    // Menangani foto baru yang masuk tepat saat antrean upload selesai.
+    if (photoUploadQueue.size && !photoUploadsStopped) {
+      processBackgroundPhotoUploadQueue();
+    }
+  }
 }
 
 async function uploadOnePendingPhoto() {
@@ -2100,6 +2118,8 @@ async function uploadOnePendingPhoto() {
       const requestId = (window.crypto && crypto.randomUUID)
         ? crypto.randomUUID()
         : Date.now() + '_' + Math.random().toString(36).slice(2);
+      const createdAt = Date.now();
+      const fixedScanTime = scannedAt || new Date(createdAt).toISOString();
 
       try {
         const existingPending = await getPendingAttendance();
@@ -2115,23 +2135,63 @@ async function uploadOnePendingPhoto() {
           throw new Error('QR ini masih memiliki proses foto yang belum selesai.');
         }
 
-        const task = {
+        // 1) Simpan dan tampilkan antrean ABSENSI terlebih dahulu.
+        // Timestamp selalu berasal dari saat QR terbaca, bukan waktu upload.
+        const attendanceItem = {
           requestId,
           token,
-          createdAt: Date.now(),
-          scannedAt: scannedAt || new Date().toISOString(),
+          createdAt,
+          scannedAt: fixedScanTime,
+          name: 'Memproses karyawan...',
+          activity: '-',
+          status: 'PENDING'
+        };
+        await savePendingAttendance(attendanceItem);
+        saveAttendanceHistory({
+          requestId,
+          name: attendanceItem.name,
+          activity: attendanceItem.activity,
+          scannedAt: fixedScanTime,
+          createdAt,
+          status: 'PENDING'
+        });
+        await renderAttendanceQueue();
+
+        // 2) Setelah data terlihat di roomchat, siapkan kartu foto dan ambil foto.
+        const photoTask = {
+          requestId,
+          token,
+          createdAt,
+          scannedAt: fixedScanTime,
           name: 'Memproses karyawan...',
           activity: '-',
           imageData: '',
           serverReady: false,
-          status: 'CAPTURING',
+          status: 'CAPTURING'
         };
-        await savePhotoTask(task);
-        const card = addPhotoQueueItem(task);
-        photoCaptureTasks.push({ requestId, response: task, item: { token }, queueItem: card });
+        await savePhotoTask(photoTask);
+        const card = addPhotoQueueItem(photoTask);
+        photoCaptureTasks.push({
+          requestId,
+          response: photoTask,
+          item: { token },
+          queueItem: card
+        });
         processPhotoCaptureQueue();
-        showMessage('QR DITERIMA · FOTO MASUK ANTREAN\nScanner akan siap untuk karyawan berikutnya setelah foto diambil.', 'success');
-        showAttendanceNotification('QR DITERIMA', 'Foto dokumentasi sedang diambil dan diproses di latar belakang.', 'success');
+
+        // 3) Sinkronisasi Spreadsheet berjalan bersamaan dengan proses foto.
+        // Tidak ditunggu agar pengambilan foto dan scan berikutnya tidak tertahan.
+        syncPendingAttendanceQueue();
+
+        showMessage(
+          'QR DITERIMA · DATA MASUK ANTREAN ABSENSI\nFoto sedang diambil. Scanner aktif kembali setelah pengambilan foto selesai.',
+          'success'
+        );
+        showAttendanceNotification(
+          'QR DITERIMA',
+          'Data masuk roomchat absensi. Foto sedang diambil dan akan diunggah otomatis di latar belakang.',
+          'success'
+        );
         playAttendanceSound('queued');
       } catch (error) {
         const failureText = error.message || String(error);
